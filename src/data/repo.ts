@@ -137,6 +137,7 @@ export async function ensureSeed() {
       await exec("INSERT OR REPLACE INTO loyalty (id, data) VALUES ('shop', ?)", [JSON.stringify(DEFAULT_LOYALTY)]);
       await setMeta("catalog", "board-v8-desc-extras-only-2026");
     }
+    await fillBlankZomatoLink();
     await syncStaffPasswords();
   });
 }
@@ -221,6 +222,24 @@ export async function getOrderById(id: string) {
 async function loadCoupons(): Promise<Coupon[]> {
   const rs = await exec("SELECT data FROM coupons");
   return rs.rows.map((r) => parseJson<Coupon>(s(r, "data"), null as unknown as Coupon)).filter(Boolean);
+}
+
+/** Keep an owner-saved Zomato URL. Fill the official store link only while the field is blank. */
+async function fillBlankZomatoLink() {
+  const official = DEFAULT_SETTINGS.zomatoUrl?.trim();
+  if (!official) return;
+  const rs = await exec("SELECT data FROM settings WHERE id = 'shop'");
+  const raw = rs.rows[0] ? s(rs.rows[0], "data") : "";
+  let stored: Record<string, unknown> = {};
+  try {
+    stored = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  } catch {
+    stored = {};
+  }
+  if (typeof stored.zomatoUrl === "string" && stored.zomatoUrl.trim()) return;
+  await exec("INSERT OR REPLACE INTO settings (id, data) VALUES ('shop', ?)", [
+    JSON.stringify({ ...DEFAULT_SETTINGS, ...stored, zomatoUrl: official }),
+  ]);
 }
 
 async function loadSettings(): Promise<ShopSettings> {
