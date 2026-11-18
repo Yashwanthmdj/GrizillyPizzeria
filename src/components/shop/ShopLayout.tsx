@@ -10,7 +10,7 @@ import { ShopUIProvider } from "./ui-context";
 export function ShopLayout({ children }: { children: ReactNode }) {
   return (
     <ShopUIProvider>
-      <div className="flex min-h-dvh w-full min-w-0 flex-col overflow-x-clip">
+      <div className="flex min-h-dvh w-full min-w-0 flex-col overflow-x-clip print:min-h-0">
         <a
           href="#main"
           className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-full focus:bg-card focus:px-4 focus:py-2"
@@ -45,7 +45,7 @@ export function PageHead({
   sub?: string | undefined;
 }) {
   return (
-    <div className="bg-hero grain text-primary-foreground">
+    <div className="bg-hero grain text-primary-foreground print:hidden">
       <div className="mx-auto max-w-7xl px-4 pb-8 pt-8 sm:px-6 sm:pb-14 sm:pt-14">
         {eyebrow && (
           <p className="text-sm font-bold uppercase tracking-widest text-secondary">{eyebrow}</p>

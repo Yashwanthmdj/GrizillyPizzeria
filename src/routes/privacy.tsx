@@ -20,7 +20,7 @@ export const Route = createFileRoute("/privacy")({
         text. Cart contents stay on your device until you place an order.
       </p>
       <p>
-        We do not sell your data. Write to hello@grizzlypizzeria.com to ask what we hold on your
+        We do not sell your data. Write to thegrizzlypizzeria@gmail.com to ask what we hold on your
         account.
       </p>
     </LegalLayout>

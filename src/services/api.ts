@@ -9,12 +9,11 @@ import {
   clockWorkerFn,
   confirmPickupFn,
   customerLogoutFn,
+  changeCustomerPasswordFn,
   customerPasswordLoginFn,
-  requestCustomerOtpFn,
-  requestPhoneLoginOtpFn,
+  registerCustomerFn,
   sendMarketingCampaignFn,
   setMarketingConsentFn,
-  verifyCustomerOtpFn,
   deleteCouponFn,
   deleteMenuItemFn,
   getAnalyticsFn,
@@ -123,26 +122,20 @@ export async function customerPasswordLogin(username: string, password: string) 
   return user;
 }
 
-export async function requestCustomerOtp(input: {
+export async function registerCustomer(input: {
   username: string;
-  phone?: string | undefined;
-  password?: string | undefined;
-  intent: "register" | "reset";
+  email: string;
+  phone: string;
+  password: string;
 }) {
-  return requestCustomerOtpFn({ data: input });
-}
-
-export async function requestPhoneLoginOtp(phone: string) {
-  return requestPhoneLoginOtpFn({ data: { phone } });
-}
-
-export async function verifyCustomerOtp(phone: string, code: string, newPassword?: string | undefined) {
-  const user = await verifyCustomerOtpFn({
-    data: { phone, code, ...(newPassword ? { newPassword } : {}) },
-  });
+  const user = await registerCustomerFn({ data: input });
   setSession((s) => ({ ...s, phone: user.phone, customerName: user.name }));
   await bump();
   return user;
+}
+
+export async function changeCustomerPassword(currentPassword: string, newPassword: string) {
+  return changeCustomerPasswordFn({ data: { currentPassword, newPassword } });
 }
 
 export async function setWhatsAppMarketingConsent(consented: boolean, source = "account") {

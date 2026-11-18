@@ -150,11 +150,16 @@ export async function getClient() {
         "ALTER TABLE customers ADD COLUMN wa_marketing_consent INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE customers ADD COLUMN wa_marketing_consent_at INTEGER",
         "ALTER TABLE customers ADD COLUMN wa_marketing_consent_source TEXT",
+        "ALTER TABLE customers ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE customers ADD COLUMN locked_until INTEGER",
+        "ALTER TABLE customers ADD COLUMN credential_version INTEGER NOT NULL DEFAULT 1",
+        "CREATE UNIQUE INDEX IF NOT EXISTS customers_username_ci ON customers(lower(username)) WHERE username IS NOT NULL AND username <> ''",
+        "CREATE UNIQUE INDEX IF NOT EXISTS customers_email_ci ON customers(lower(email)) WHERE email IS NOT NULL AND email <> ''",
       ]) {
         try {
           await db.execute(alter);
         } catch {
-          /* already present */
+          /* already present, or existing rows still need a manual cleanup before the unique index can build */
         }
       }
       client = db;

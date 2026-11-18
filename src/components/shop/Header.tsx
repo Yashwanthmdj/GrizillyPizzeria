@@ -103,7 +103,7 @@ function MobileOutletPicker({
             className="absolute top-[calc(100%+0.45rem)] left-1/2 z-50 w-max min-w-[11.5rem] -translate-x-1/2 rounded-2xl bg-primary-deep p-1 shadow-warm"
             initial={reduce ? false : { opacity: 0, y: -6 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={reduce ? undefined : { opacity: 0, y: -4 }}
+            {...(reduce ? {} : { exit: { opacity: 0, y: -4 } })}
             transition={{ duration: reduce ? 0 : 0.28, ease: EASE }}
           >
             {db.outlets.map((o) => {
@@ -152,7 +152,7 @@ export function Header() {
   const count = session.cart.reduce((s, l) => s + l.qty, 0);
 
   return (
-    <header className="sticky top-0 z-40 bg-primary text-primary-foreground shadow-warm">
+    <header className="sticky top-0 z-40 bg-primary text-primary-foreground shadow-warm print:hidden">
       <div className="mx-auto flex h-14 max-w-7xl items-center gap-1.5 px-3 sm:h-16 sm:gap-3 sm:px-6">
         <Link
           to="/"
@@ -198,7 +198,7 @@ export function Header() {
             id="cart-target"
             onClick={() => setCartOpen(true)}
             className="relative grid size-10 place-items-center rounded-full bg-secondary text-primary-deep transition hover:scale-105 active:scale-95 sm:size-11"
-            aria-label={`Open cart, ${count} items`}
+            aria-label={`Open cart, ${count} ${count === 1 ? "item" : "items"}`}
           >
             <ShoppingBag className="size-5" />
             {count > 0 && (
@@ -231,6 +231,8 @@ export function Header() {
         animate={{ height: open ? "auto" : 0 }}
         className={cn("overflow-hidden md:hidden")}
         aria-label="Mobile"
+        aria-hidden={!open}
+        inert={!open}
       >
         <div className="flex flex-col gap-1 px-4 pb-4">
           {NAV.map((n) => (

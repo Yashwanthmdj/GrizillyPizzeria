@@ -39,10 +39,11 @@ function useOfferBits() {
 
 /** Full-width ticker — visible on phone, tablet, and laptop. */
 export function AnnouncementStrip() {
+  const db = useDB();
   const offers = useOfferBits();
   const notes = [
     ...offers.map((o) => o.detail),
-    "Order on Zomato & Swiggy",
+    db.settings.swiggyUrl ? "Order on Zomato & Swiggy" : "Order on Zomato",
     "Tap Deals for coupons",
   ];
   const loop = [...notes, ...notes];

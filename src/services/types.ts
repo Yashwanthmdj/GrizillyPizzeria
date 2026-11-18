@@ -123,7 +123,7 @@ export interface Customer {
   email?: string | undefined;
   lastVisit?: number | undefined;
   history: { at: number; delta: number; label: string }[];
-  /** Opt-in for WhatsApp marketing templates (transactional OTP/orders are separate). */
+  /** Opt-in for WhatsApp marketing templates. Order updates are separate. */
   waMarketingConsent?: boolean | undefined;
   waMarketingConsentAt?: number | undefined;
   waMarketingConsentSource?: string | undefined;

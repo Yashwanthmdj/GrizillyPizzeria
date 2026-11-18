@@ -11,6 +11,7 @@ import { useDB } from "@/services/store";
 import { markCounterCollected, setLineReady, setOrderStatus, updateOutlet } from "@/services/api";
 import { inr } from "@/services/pricing";
 import { canOrder, isOpenNow } from "@/services/outlet-status";
+import { paymentCaption } from "@/services/payment-status";
 import { clockedInCount, liveQueue, minutesPerOrder, waitForOrder } from "@/services/wait";
 import type { Order, OrderStatus } from "@/services/types";
 import { cn } from "@/lib/utils";
@@ -53,6 +54,9 @@ function Board() {
   const [alert, setAlert] = useState<number | null>(null);
   const now = useNow();
   const orders = liveQueue(db.orders, outletId);
+  const earlier = db.orders
+    .filter((o) => o.outletId === outletId && (o.status === "Collected" || o.status === "Rejected"))
+    .sort((a, b) => b.createdAt - a.createdAt || b.number - a.number);
   const newCount = orders.filter((o) => o.status === "Placed").length;
   const cooks = clockedInCount(db.workers, db.attendance, outletId);
   const outlet = db.outlets.find((o) => o.id === outletId);
@@ -182,7 +186,54 @@ function Board() {
           </p>
         )}
       </div>
+      <EarlierOrders orders={earlier} />
     </div>
+  );
+}
+
+function EarlierOrders({ orders }: { orders: Order[] }) {
+  const [q, setQ] = useState("");
+  const needle = q.trim().toLowerCase();
+  const rows = needle
+    ? orders.filter((o) => `${o.number} ${o.customerName} ${o.phone} ${o.status}`.toLowerCase().includes(needle))
+    : orders;
+  return (
+    <section className="mt-10">
+      <h2 className="text-2xl font-bold">Earlier orders</h2>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Collected and rejected tickets stay here so you can check them later.
+      </p>
+      <input
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        placeholder="Search number, name or phone"
+        aria-label="Search earlier orders"
+        className="mt-3 h-11 w-full max-w-sm rounded-xl border-2 border-input bg-card px-3"
+      />
+      {rows.length === 0 ? (
+        <p className="mt-4 rounded-3xl border-2 border-dashed p-8 text-center text-muted-foreground">
+          {orders.length === 0 ? "No earlier orders yet." : "No earlier orders match that search."}
+        </p>
+      ) : (
+        <ul className="mt-4 space-y-2">
+          {rows.map((o) => (
+            <li key={o.id} className="rounded-2xl border bg-card px-4 py-3 shadow-warm">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <p className="font-display text-2xl">#{o.number}</p>
+                <p className="text-sm font-bold">{o.status}</p>
+              </div>
+              <p className="text-sm text-muted-foreground">
+                {o.customerName} · {o.phone} · {new Date(o.createdAt).toLocaleString("en-IN")}
+              </p>
+              <p className="mt-1 text-sm">
+                {o.lines.map((l) => `${l.qty}× ${l.name}`).join(", ")} · {inr(o.total)} · {paymentCaption(o)}
+              </p>
+              {o.rejectReason && <p className="mt-1 text-sm">Reason: {o.rejectReason}</p>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 

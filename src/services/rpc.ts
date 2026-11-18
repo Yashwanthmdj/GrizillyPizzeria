@@ -21,6 +21,7 @@ type AuthSession = {
   staffName?: string;
   phone?: string;
   customerName?: string;
+  credentialVersion?: number;
 };
 
 async function identities() {
@@ -35,7 +36,15 @@ async function staffActor(): Promise<AuthSession | null> {
 
 async function customerActor(): Promise<AuthSession | null> {
   const { customer } = await identities();
-  return customer;
+  if (!customer?.phone) return null;
+  const { activeCustomer } = await import("@/data/repo");
+  const live = await activeCustomer(customer);
+  if (!live) {
+    const { customerAuth } = await import("@/data/session");
+    await (await customerAuth()).clear();
+    return null;
+  }
+  return live;
 }
 
 export const getShopFn = createServerFn({ method: "GET" }).handler(async () => {
@@ -45,6 +54,12 @@ export const getShopFn = createServerFn({ method: "GET" }).handler(async () => {
 
 export const getAuthFn = createServerFn({ method: "GET" }).handler(async () => {
   const { customer, staff } = await identities();
+  const { activeCustomer } = await import("@/data/repo");
+  const liveCustomer = await activeCustomer(customer);
+  if (customer?.phone && !liveCustomer) {
+    const { customerAuth } = await import("@/data/session");
+    await (await customerAuth()).clear();
+  }
   return {
     staff: staff
       ? {
@@ -54,8 +69,8 @@ export const getAuthFn = createServerFn({ method: "GET" }).handler(async () => {
           outletId: staff.outletId,
         }
       : null,
-    phone: customer?.phone ?? null,
-    customerName: customer?.customerName ?? null,
+    phone: liveCustomer?.phone ?? null,
+    customerName: liveCustomer?.customerName ?? null,
   };
 });
 
@@ -84,7 +99,12 @@ export const staffLogoutFn = createServerFn({ method: "POST" }).handler(async ()
   return { ok: true };
 });
 
-async function startCustomerSession(user: { phone: string; name: string; username?: string }) {
+async function startCustomerSession(user: {
+  phone: string;
+  name: string;
+  username?: string;
+  credentialVersion?: number;
+}) {
   const { customerAuth } = await import("@/data/session");
   const session = await customerAuth();
   await session.clear();
@@ -92,9 +112,14 @@ async function startCustomerSession(user: { phone: string; name: string; usernam
     kind: "customer",
     phone: user.phone,
     customerName: user.name,
+    credentialVersion: user.credentialVersion ?? 1,
     ...(user.username ? { username: user.username } : {}),
   });
   return user;
+}
+
+function otpPaused(): never {
+  throw new Error("WhatsApp codes are turned off for now. Sign in with your password.");
 }
 
 export const customerPasswordLoginFn = createServerFn({ method: "POST" })
@@ -104,39 +129,48 @@ export const customerPasswordLoginFn = createServerFn({ method: "POST" })
     return startCustomerSession(await customerPasswordLogin(data));
   });
 
-export const requestCustomerOtpFn = createServerFn({ method: "POST" })
+export const registerCustomerFn = createServerFn({ method: "POST" })
   .validator(
     z.object({
-      username: z.string().min(1),
-      phone: z.string().optional(),
-      password: z.string().optional(),
-      intent: z.enum(["register", "reset"]),
+      username: z.string().min(1).max(40),
+      email: z.string().min(3).max(120),
+      phone: z.string().min(10).max(15),
+      password: z.string().min(1).max(64),
     }),
   )
   .handler(async ({ data }) => {
-    const { requestCustomerOtp } = await import("@/data/repo");
-    return requestCustomerOtp(data);
+    const { registerCustomer } = await import("@/data/repo");
+    return startCustomerSession(await registerCustomer(data));
   });
+
+export const changeCustomerPasswordFn = createServerFn({ method: "POST" })
+  .validator(
+    z.object({
+      currentPassword: z.string().min(1).max(64),
+      newPassword: z.string().min(1).max(64),
+    }),
+  )
+  .handler(async ({ data }) => {
+    const auth = await customerActor();
+    const { changeCustomerPassword } = await import("@/data/repo");
+    const next = await changeCustomerPassword(auth, data);
+    const { customerAuth } = await import("@/data/session");
+    const session = await customerAuth();
+    await session.update({ credentialVersion: next.credentialVersion });
+    return { ok: true as const };
+  });
+
+export const requestCustomerOtpFn = createServerFn({ method: "POST" })
+  .validator(z.object({ username: z.string().min(1) }))
+  .handler(async () => otpPaused());
 
 export const requestPhoneLoginOtpFn = createServerFn({ method: "POST" })
   .validator(z.object({ phone: z.string().min(10).max(15) }))
-  .handler(async ({ data }) => {
-    const { requestPhoneLoginOtp } = await import("@/data/repo");
-    return requestPhoneLoginOtp(data);
-  });
+  .handler(async () => otpPaused());
 
 export const verifyCustomerOtpFn = createServerFn({ method: "POST" })
-  .validator(
-    z.object({
-      phone: z.string().min(10),
-      code: z.string().min(6).max(6),
-      newPassword: z.string().optional(),
-    }),
-  )
-  .handler(async ({ data }) => {
-    const { verifyCustomerOtp } = await import("@/data/repo");
-    return startCustomerSession(await verifyCustomerOtp(data));
-  });
+  .validator(z.object({ phone: z.string().min(10), code: z.string().min(1) }))
+  .handler(async () => otpPaused());
 
 export const setMarketingConsentFn = createServerFn({ method: "POST" })
   .validator(z.object({ consented: z.boolean(), source: z.string().min(1).max(64) }))

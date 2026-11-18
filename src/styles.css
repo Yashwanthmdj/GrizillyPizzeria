@@ -254,6 +254,24 @@
     box-shadow: 0 0 0 14px color-mix(in oklab, var(--beige) 0%, transparent);
   }
 }
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+  html,
+  body {
+    background: #fff !important;
+  }
+  #bill {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  [data-sonner-toaster] {
+    display: none !important;
+  }
+}
+
 @keyframes marquee {
   from {
     transform: translateX(0);

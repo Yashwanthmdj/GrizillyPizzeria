@@ -37,7 +37,7 @@ const coupon: Coupon = {
 };
 
 describe("pricing", () => {
-  it("stacks a loyalty reward, a percent coupon, tax and packaging", () => {
+  it("stacks a loyalty reward, a percent coupon and 5% GST, with no packaging", () => {
     const bill = computeBill(lines, rule, step, {
       taxRate: 0.05,
       packagingFee: 20,
@@ -48,8 +48,8 @@ describe("pricing", () => {
     expect(bill.couponDiscount).toBe(95);
     expect(bill.discount).toBe(145);
     expect(bill.tax).toBe(43);
-    expect(bill.packaging).toBe(20);
-    expect(bill.total).toBe(918);
+    expect(bill.packaging).toBe(0);
+    expect(bill.total).toBe(898);
     expect(bill.pointsUsed).toBe(100);
     expect(bill.pointsEarned).toBe(80);
   });

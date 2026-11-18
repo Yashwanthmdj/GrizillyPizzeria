@@ -1,5 +1,5 @@
 import { uid } from "@/lib/id";
-import { billOptions, cartSubtotal, computeBill, repriceLines, unitPrice, validateCoupon } from "@/services/pricing";
+import { TAX_RATE, billOptions, cartSubtotal, computeBill, repriceLines, unitPrice, validateCoupon } from "@/services/pricing";
 import { canTransition } from "@/services/orders";
 import { canOrder } from "@/services/outlet-status";
 import { evaluateScan } from "@/services/scan";
@@ -34,25 +34,27 @@ import type {
   Staff,
 } from "@/services/types";
 import { exec, parseJson, serialize } from "./db";
+import { rupeesToPaise } from "./razorpay";
 import {
   assertCustomerPassword,
   assertStaffPassword,
-  assertUsername,
-  generateOtp,
-  hashOtp,
   hashPassword,
   staffSecretFingerprint,
   verifyPassword,
 } from "./passwords";
-import { sendWhatsAppOtp } from "./whatsapp";
+import {
+  emailIssue,
+  normalizeEmail,
+  normalizePhone,
+  normalizeUsername,
+  phoneIssue,
+  usernameIssue,
+} from "@/lib/customer-auth";
 import { enqueueOrderConfirmationSafe } from "./whatsapp-outbox";
 import type { AuthSession } from "./session";
 
 const FAIL_LIMIT = 5;
 const LOCK_MS = 15 * 60_000;
-const OTP_TTL_MS = 5 * 60_000;
-const OTP_RESEND_MS = 45_000;
-const OTP_DIGITS = 6;
 const hits = new Map<string, number[]>();
 
 function rateOk(key: string, limit = 10, windowMs = 10 * 60_000) {
@@ -138,6 +140,8 @@ export async function ensureSeed() {
       await setMeta("catalog", "board-v8-desc-extras-only-2026");
     }
     await fillBlankZomatoLink();
+    await applyGstWithoutPackaging();
+    await applyShopContacts();
     await syncStaffPasswords();
   });
 }
@@ -236,10 +240,101 @@ async function fillBlankZomatoLink() {
   } catch {
     stored = {};
   }
-  if (typeof stored.zomatoUrl === "string" && stored.zomatoUrl.trim()) return;
+  const savedZomato = stored["zomatoUrl"];
+  if (typeof savedZomato === "string" && savedZomato.trim()) return;
   await exec("INSERT OR REPLACE INTO settings (id, data) VALUES ('shop', ?)", [
     JSON.stringify({ ...DEFAULT_SETTINGS, ...stored, zomatoUrl: official }),
   ]);
+}
+
+/** Every order is GST at 5% on the food total. Packaging is not charged. */
+async function applyGstWithoutPackaging() {
+  const rs = await exec("SELECT data FROM settings WHERE id = 'shop'");
+  const raw = rs.rows[0] ? s(rs.rows[0], "data") : "";
+  let stored: Record<string, unknown> = {};
+  try {
+    stored = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  } catch {
+    stored = {};
+  }
+  if (stored["taxPercent"] !== 5 || stored["packagingFee"] !== 0) {
+    await exec("INSERT OR REPLACE INTO settings (id, data) VALUES ('shop', ?)", [
+      JSON.stringify({ ...DEFAULT_SETTINGS, ...stored, taxPercent: 5, packagingFee: 0 }),
+    ]);
+  }
+  const orders = await loadOrders();
+  const now = Date.now();
+  for (const order of orders) {
+    const taxable = Math.max(0, order.subtotal - Math.max(0, order.discount || 0));
+    const tax = Math.round(taxable * TAX_RATE);
+    const total = taxable + tax;
+    if ((order.packaging ?? 0) === 0 && order.tax === tax && order.total === total) continue;
+    const { razorpayOrderId: _oldRazorpayOrder, ...rest } = order;
+    const next: Order = order.paid ? { ...order, packaging: 0, tax, total } : { ...rest, packaging: 0, tax, total };
+    await saveOrder(next);
+    if (!order.paid) {
+      await exec(
+        `UPDATE payments
+         SET amount_paise = ?, razorpay_order_id = NULL, updated_at = ?
+         WHERE order_id = ? AND status NOT IN ('PAID', 'CAPTURED')`,
+        [rupeesToPaise(total), now, order.id],
+      );
+    }
+  }
+}
+
+const SHOP_PHONE = "7981104597";
+const SHOP_EMAIL = "thegrizzlypizzeria@gmail.com";
+const OUTLET1_MAP = "https://maps.app.goo.gl/9apAQMGRWYVwQNSi6";
+
+/** Replace the seeded placeholder phone, email, and Outlet 1 map. Keep a value the owner already changed. */
+async function applyShopContacts() {
+  const rs = await exec("SELECT data FROM settings WHERE id = 'shop'");
+  const raw = rs.rows[0] ? s(rs.rows[0], "data") : "";
+  let stored: Record<string, unknown> = {};
+  try {
+    stored = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  } catch {
+    stored = {};
+  }
+  const next = { ...DEFAULT_SETTINGS, ...stored };
+  let settingsChanged = false;
+  if (stored["phone"] === "9000000001" || stored["phone"] == null) {
+    next.phone = SHOP_PHONE;
+    settingsChanged = true;
+  }
+  if (stored["whatsapp"] === "9000000001" || stored["whatsapp"] == null) {
+    next.whatsapp = SHOP_PHONE;
+    settingsChanged = true;
+  }
+  if (stored["email"] === "hello@grizzlypizzeria.com" || stored["email"] == null) {
+    next.email = SHOP_EMAIL;
+    settingsChanged = true;
+  }
+  if (settingsChanged) {
+    await exec("INSERT OR REPLACE INTO settings (id, data) VALUES ('shop', ?)", [JSON.stringify(next)]);
+  }
+
+  const outlets = await loadOutlets();
+  for (const outlet of outlets) {
+    let changed = false;
+    if (outlet.id === "o1") {
+      if (outlet.phone === "9000000001") {
+        outlet.phone = SHOP_PHONE;
+        changed = true;
+      }
+      if (outlet.mapUrl.includes("maps.google.com/?q=Kavuri")) {
+        outlet.mapUrl = OUTLET1_MAP;
+        changed = true;
+      }
+    }
+    if (outlet.id === "o2" && outlet.phone === "9000000002") {
+      outlet.phone = SHOP_PHONE;
+      changed = true;
+    }
+    if (!changed) continue;
+    await exec("INSERT OR REPLACE INTO outlets (id, data) VALUES (?, ?)", [outlet.id, JSON.stringify(outlet)]);
+  }
 }
 
 async function loadSettings(): Promise<ShopSettings> {
@@ -507,200 +602,144 @@ export async function staffLogin(username: string, password: string): Promise<St
   };
 }
 
+const CUSTOMER_AUTH_COLS =
+  "phone, name, username, email, password_hash, failed_attempts, locked_until, credential_version";
+
+let dummyHash: Promise<string> | null = null;
+function dummyPasswordHash() {
+  dummyHash ??= hashPassword("grizzly-dummy-login-timing");
+  return dummyHash;
+}
+
+function requireIdentity(issue: string | null) {
+  if (issue) throw new Error(issue);
+}
+
 async function findCustomerRow(login: string) {
   const raw = login.trim();
-  const digits = raw.replace(/\D/g, "");
-  if (digits.length === 10) {
-    return exec("SELECT phone, name, username, password_hash FROM customers WHERE phone = ?", [digits]);
+  if (!raw) return exec(`SELECT ${CUSTOMER_AUTH_COLS} FROM customers WHERE phone = ?`, [""]);
+  if (raw.includes("@")) {
+    return exec(`SELECT ${CUSTOMER_AUTH_COLS} FROM customers WHERE lower(email) = ?`, [normalizeEmail(raw)]);
   }
-  return exec("SELECT phone, name, username, password_hash FROM customers WHERE lower(username) = ?", [
-    raw.toLowerCase(),
-  ]);
+  if (!phoneIssue(raw)) {
+    return exec(`SELECT ${CUSTOMER_AUTH_COLS} FROM customers WHERE phone = ?`, [normalizePhone(raw)]);
+  }
+  return exec(`SELECT ${CUSTOMER_AUTH_COLS} FROM customers WHERE lower(username) = ?`, [normalizeUsername(raw)]);
+}
+
+export async function activeCustomer(session: AuthSession | null) {
+  if (session?.kind !== "customer" || !session.phone) return null;
+  const rs = await exec("SELECT credential_version FROM customers WHERE phone = ?", [session.phone]);
+  const row = rs.rows[0];
+  if (!row) return null;
+  const version = n(row, "credential_version") || 1;
+  if ((session.credentialVersion ?? 1) !== version) return null;
+  return session;
 }
 
 export async function customerPasswordLogin(input: { username: string; password: string }) {
   await ensureSeed();
   const login = input.username.trim();
-  if (!login) throw new Error("Enter your username.");
+  if (!login) throw new Error("Enter your username, email or phone.");
   if (!input.password) throw new Error("Enter your password.");
-  if (!rateOk(`cust-login:${login.toLowerCase()}`, 8, 10 * 60_000)) {
+  const rateKey = login.includes("@")
+    ? normalizeEmail(login)
+    : !phoneIssue(login)
+      ? normalizePhone(login)
+      : normalizeUsername(login);
+  if (!rateOk(`cust-login:${rateKey}`, 8, 10 * 60_000)) {
     throw new Error("Too many attempts. Wait a few minutes.");
   }
   const rs = await findCustomerRow(login);
   const row = rs.rows[0];
-  if (!row) throw new Error("No account with that username. Create one.");
+  if (!row) {
+    await verifyPassword(input.password, await dummyPasswordHash());
+    throw new Error("Wrong username or password.");
+  }
+  const locked = maybeN(row, "locked_until") ?? 0;
+  if (locked > Date.now()) throw new Error("Too many attempts. Try again in a few minutes.");
   const ok = await verifyPassword(input.password, s(row, "password_hash"));
-  if (!ok) throw new Error("Wrong username or password.");
+  const phone = s(row, "phone");
+  if (!ok) {
+    const fails = n(row, "failed_attempts") + 1;
+    const lock = fails >= FAIL_LIMIT ? Date.now() + LOCK_MS : null;
+    await exec("UPDATE customers SET failed_attempts = ?, locked_until = ? WHERE phone = ?", [fails, lock, phone]);
+    throw new Error("Wrong username or password.");
+  }
+  await exec("UPDATE customers SET failed_attempts = 0, locked_until = NULL WHERE phone = ?", [phone]);
   return {
-    phone: s(row, "phone"),
+    phone,
     name: s(row, "name"),
-    username: maybeS(row, "username") ?? login.toLowerCase(),
+    username: maybeS(row, "username") ?? normalizeUsername(login),
+    credentialVersion: n(row, "credential_version") || 1,
   };
 }
 
-async function assertOtpCooldown(phone: string) {
-  const prev = await exec("SELECT sent_at FROM otp_challenges WHERE phone = ?", [phone]);
-  const row = prev.rows[0];
-  if (!row) return;
-  const wait = OTP_RESEND_MS - (Date.now() - n(row, "sent_at"));
-  if (wait > 0) {
-    throw new Error(`Wait ${Math.ceil(wait / 1000)}s before requesting another code.`);
-  }
-}
-
-async function issueOtpChallenge(input: {
+export async function registerCustomer(input: {
+  username: string;
+  email: string;
   phone: string;
-  username: string;
-  purpose: "register" | "reset" | "login";
-  payload: string | null;
-}) {
-  if (!rateOk(`otp:${input.phone}`, 8, 10 * 60_000)) {
-    throw new Error("Too many OTP requests. Wait a few minutes.");
-  }
-  await assertOtpCooldown(input.phone);
-
-  const code = generateOtp(OTP_DIGITS);
-  const now = Date.now();
-  await exec(
-    `INSERT INTO otp_challenges (phone, username, purpose, code_hash, payload, expires_at, attempts, sent_at)
-     VALUES (?, ?, ?, ?, ?, ?, 0, ?)
-     ON CONFLICT(phone) DO UPDATE SET
-       username = excluded.username,
-       purpose = excluded.purpose,
-       code_hash = excluded.code_hash,
-       payload = excluded.payload,
-       expires_at = excluded.expires_at,
-       attempts = 0,
-       sent_at = excluded.sent_at`,
-    [input.phone, input.username, input.purpose, hashOtp(input.phone, code), input.payload, now + OTP_TTL_MS, now],
-  );
-
-  let via: "whatsapp" | "dev" = "dev";
-  try {
-    via = await sendWhatsAppOtp(input.phone, code);
-  } catch {
-    await exec("DELETE FROM otp_challenges WHERE phone = ?", [input.phone]);
-    throw new Error("Could not send the WhatsApp code. Try again shortly.");
-  }
-
-  return { phone: input.phone, via, resendAfterSec: Math.ceil(OTP_RESEND_MS / 1000) };
-}
-
-export async function requestCustomerOtp(input: {
-  username: string;
-  phone?: string | undefined;
-  password?: string | undefined;
-  intent: "register" | "reset";
+  password: string;
 }) {
   await ensureSeed();
-  let phone = (input.phone ?? "").replace(/\D/g, "");
-  let username = input.username.trim().toLowerCase();
-  let payload: string | null = null;
-
-  if (input.intent === "register") {
-    username = assertUsername(input.username);
-    if (phone.length !== 10) throw new Error("Enter a 10-digit phone number.");
-    assertCustomerPassword(input.password ?? "");
-    const byPhone = await exec("SELECT phone FROM customers WHERE phone = ?", [phone]);
-    if (byPhone.rows.length) throw new Error("That phone already has an account. Sign in.");
-    const byUser = await exec("SELECT phone FROM customers WHERE lower(username) = ?", [username]);
-    if (byUser.rows.length) throw new Error("That username is taken.");
-    payload = JSON.stringify({
-      username,
-      name: username,
-      passwordHash: await hashPassword(input.password!),
-    });
-  } else {
-    const rs = await findCustomerRow(input.username);
-    const row = rs.rows[0];
-    if (!row) throw new Error("No account with that username.");
-    phone = s(row, "phone");
-    username = maybeS(row, "username") ?? username;
-    payload = JSON.stringify({ username });
+  requireIdentity(usernameIssue(input.username));
+  requireIdentity(emailIssue(input.email));
+  requireIdentity(phoneIssue(input.phone));
+  assertCustomerPassword(input.password);
+  const username = normalizeUsername(input.username);
+  const email = normalizeEmail(input.email);
+  const phone = normalizePhone(input.phone);
+  if (!rateOk(`cust-register:${phone}`, 5, 15 * 60_000) || !rateOk(`cust-register:${email}`, 5, 15 * 60_000)) {
+    throw new Error("Too many attempts. Wait a few minutes.");
   }
+  const passwordHash = await hashPassword(input.password);
 
-  return issueOtpChallenge({ phone, username, purpose: input.intent, payload });
-}
-
-/** Phone OTP sign-in for existing customers (WhatsApp code). */
-export async function requestPhoneLoginOtp(input: { phone: string }) {
-  await ensureSeed();
-  const phone = input.phone.replace(/\D/g, "");
-  if (phone.length !== 10) throw new Error("Enter a 10-digit phone number.");
-
-  // Generic response path: still require an account, but use a bland error.
-  const rs = await exec("SELECT phone, username, name FROM customers WHERE phone = ?", [phone]);
-  const row = rs.rows[0];
-  if (!row) throw new Error("No account for that phone. Create an account first.");
-  const username = maybeS(row, "username") ?? phone;
-
-  return issueOtpChallenge({
-    phone,
-    username,
-    purpose: "login",
-    payload: JSON.stringify({ username, name: s(row, "name") }),
+  return serialize(async () => {
+    const takenPhone = await exec("SELECT phone FROM customers WHERE phone = ?", [phone]);
+    if (takenPhone.rows.length) throw new Error("That phone number is already registered. Sign in.");
+    const takenUser = await exec("SELECT phone FROM customers WHERE lower(username) = ?", [username]);
+    if (takenUser.rows.length) throw new Error("That username is already registered.");
+    const takenEmail = await exec("SELECT phone FROM customers WHERE lower(email) = ?", [email]);
+    if (takenEmail.rows.length) throw new Error("That email is already registered. Sign in.");
+    try {
+      await exec(
+        `INSERT INTO customers (phone, name, username, email, password_hash, points, lifetime_points, visits, streak, history, failed_attempts, credential_version)
+         VALUES (?, ?, ?, ?, ?, 0, 0, 0, 0, '[]', 0, 1)`,
+        [phone, username, username, email, passwordHash],
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      if (/unique/i.test(message)) throw new Error("That phone, email or username is already registered.");
+      throw error;
+    }
+    return { phone, name: username, username, credentialVersion: 1 };
   });
 }
 
-export async function verifyCustomerOtp(input: {
-  phone: string;
-  code: string;
-  newPassword?: string | undefined;
-}) {
-  await ensureSeed();
-  const phone = input.phone.replace(/\D/g, "");
-  const code = input.code.replace(/\D/g, "");
-  if (phone.length !== 10 || code.length !== OTP_DIGITS) {
-    throw new Error(`Enter the ${OTP_DIGITS}-digit code.`);
+export async function changeCustomerPassword(
+  auth: AuthSession | null,
+  input: { currentPassword: string; newPassword: string },
+) {
+  if (auth?.kind !== "customer" || !auth.phone) throw new Error("Sign in first.");
+  assertCustomerPassword(input.newPassword);
+  if (input.currentPassword === input.newPassword) throw new Error("Choose a different password.");
+  if (!rateOk(`cust-pw:${auth.phone}`, 5, 15 * 60_000)) {
+    throw new Error("Too many attempts. Wait a few minutes.");
   }
-
+  const phone = auth.phone;
   return serialize(async () => {
-    const rs = await exec(
-      "SELECT username, purpose, code_hash, payload, expires_at, attempts FROM otp_challenges WHERE phone = ?",
-      [phone],
-    );
+    const rs = await exec("SELECT password_hash, credential_version FROM customers WHERE phone = ?", [phone]);
     const row = rs.rows[0];
-    if (!row) throw new Error("Ask for a new code first.");
-    if (n(row, "expires_at") < Date.now()) {
-      await exec("DELETE FROM otp_challenges WHERE phone = ?", [phone]);
-      throw new Error("That code expired. Request a new one.");
-    }
-    const tries = n(row, "attempts") + 1;
-    if (tries > 5) {
-      await exec("DELETE FROM otp_challenges WHERE phone = ?", [phone]);
-      throw new Error("Too many tries. Request a new code.");
-    }
-    if (hashOtp(phone, code) !== s(row, "code_hash")) {
-      await exec("UPDATE otp_challenges SET attempts = ? WHERE phone = ?", [tries, phone]);
-      throw new Error("Wrong code. Try again.");
-    }
-    // Consume immediately (concurrency-safe within serialize queue).
-    await exec("DELETE FROM otp_challenges WHERE phone = ?", [phone]);
-
-    const purpose = s(row, "purpose");
-    const username = s(row, "username");
-    if (purpose === "register") {
-      const payload = parseJson<{ username: string; name: string; passwordHash: string }>(
-        maybeS(row, "payload") ?? null,
-        { username, name: username, passwordHash: "" },
-      );
-      if (!payload.passwordHash) throw new Error("Registration expired. Start again.");
-      await exec(
-        `INSERT INTO customers (phone, name, username, email, password_hash, points, lifetime_points, visits, streak, history)
-         VALUES (?, ?, ?, NULL, ?, 0, 0, 0, 0, '[]')`,
-        [phone, payload.name, payload.username, payload.passwordHash],
-      );
-      return { phone, name: payload.name, username: payload.username };
-    }
-    if (purpose === "reset") {
-      assertCustomerPassword(input.newPassword ?? "");
-      const hash = await hashPassword(input.newPassword!);
-      await exec("UPDATE customers SET password_hash = ? WHERE phone = ?", [hash, phone]);
-    }
-    const user = await exec("SELECT phone, name, username FROM customers WHERE phone = ?", [phone]);
-    const u = user.rows[0];
-    if (!u) throw new Error("No account for that phone.");
-    return { phone, name: s(u, "name"), username: maybeS(u, "username") ?? username };
+    if (!row) throw new Error("Sign in first.");
+    const ok = await verifyPassword(input.currentPassword, s(row, "password_hash"));
+    if (!ok) throw new Error("Current password is wrong.");
+    const credentialVersion = (n(row, "credential_version") || 1) + 1;
+    await exec("UPDATE customers SET password_hash = ?, credential_version = ?, failed_attempts = 0, locked_until = NULL WHERE phone = ?", [
+      await hashPassword(input.newPassword),
+      credentialVersion,
+      phone,
+    ]);
+    return { credentialVersion };
   });
 }
 
@@ -1198,13 +1237,16 @@ export async function getAnalytics(
 
 export async function updateProfile(auth: AuthSession | null, input: { name: string; email: string }) {
   if (auth?.kind !== "customer" || !auth.phone) throw new Error("Sign in first.");
-  if (!input.name.trim()) throw new Error("Name is required.");
-  await exec("UPDATE customers SET name = ?, email = ? WHERE phone = ?", [
-    input.name.trim(),
-    input.email.trim() || null,
-    auth.phone,
-  ]);
-  return { name: input.name.trim(), email: input.email.trim() };
+  const name = input.name.trim();
+  if (!name || name.length > 60) throw new Error("Enter a name up to 60 characters.");
+  const email = input.email.trim() ? normalizeEmail(input.email) : "";
+  if (email) requireIdentity(emailIssue(email));
+  if (email) {
+    const taken = await exec("SELECT phone FROM customers WHERE lower(email) = ? AND phone <> ?", [email, auth.phone]);
+    if (taken.rows.length) throw new Error("That email is already registered.");
+  }
+  await exec("UPDATE customers SET name = ?, email = ? WHERE phone = ?", [name, email || null, auth.phone]);
+  return { name, email };
 }
 
 export async function addWorker(

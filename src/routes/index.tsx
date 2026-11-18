@@ -209,7 +209,7 @@ function Home() {
                 height={1000}
                 fetchPriority="high"
                 className="size-full object-contain drop-shadow-[0_22px_40px_rgba(0,0,0,0.45)]"
-                animate={reduce ? undefined : { rotate: 360 }}
+                {...(reduce ? {} : { animate: { rotate: 360 } })}
                 transition={{ duration: 72, repeat: Infinity, ease: "linear" }}
               />
             </motion.div>

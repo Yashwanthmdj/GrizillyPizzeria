@@ -5,7 +5,9 @@ import { Button } from "@/components/ui/button";
 import { BearMark, LoadingScreen } from "@/components/brand";
 import { PageHead, ShopLayout, seo } from "@/components/shop/ShopLayout";
 import { AuthPanel } from "@/components/shop/AuthPanel";
-import { setWhatsAppMarketingConsent, signOutCustomer, updateProfile } from "@/services/api";
+import { changeCustomerPassword, setWhatsAppMarketingConsent, signOutCustomer, updateProfile } from "@/services/api";
+import { customerPasswordIssue } from "@/lib/customer-auth";
+import { PasswordField } from "@/components/ui/password-field";
 import { tierFor } from "@/services/pricing";
 import { useDB, useSession, useStoreReady } from "@/services/store";
 
@@ -76,6 +78,7 @@ function Profile({
       <PageHead title="Your account" sub={`Signed in as ${phone}`} />
       <div className="mx-auto grid max-w-3xl gap-6 px-4 py-10 sm:px-6 md:grid-cols-[minmax(0,180px)_minmax(0,1fr)]">
         <BearMark className="mx-auto h-36 w-auto" />
+        <div className="space-y-4">
         <form
           className="space-y-3 rounded-3xl bg-card p-5 shadow-warm"
           onSubmit={async (e) => {
@@ -129,7 +132,7 @@ function Profile({
             <span>
               WhatsApp offers
               <span className="mt-0.5 block font-normal text-muted-foreground">
-                Occasional deals on WhatsApp. Order updates and login codes still send when needed.
+                Occasional deals on WhatsApp. Order updates still send when that is connected.
               </span>
             </span>
           </label>
@@ -151,7 +154,54 @@ function Profile({
             </Button>
           </div>
         </form>
+        <PasswordChange />
+        </div>
       </div>
     </ShopLayout>
+  );
+}
+
+function PasswordChange() {
+  const [currentPassword, setCurrent] = useState("");
+  const [newPassword, setNext] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const issue = newPassword.length > 0 ? customerPasswordIssue(newPassword) : null;
+  return (
+    <form
+      className="space-y-3 rounded-3xl bg-card p-5 shadow-warm"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        setError("");
+        try {
+          await changeCustomerPassword(currentPassword, newPassword);
+          setCurrent("");
+          setNext("");
+          toast.success("Password updated");
+        } catch (err) {
+          setError((err as Error).message);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <p className="font-semibold">Change password</p>
+      <PasswordField label="Current password" value={currentPassword} onChange={setCurrent} autoComplete="current-password" />
+      <PasswordField label="New password" value={newPassword} onChange={setNext} autoComplete="new-password" />
+      {issue && (
+        <p className="text-xs font-semibold text-primary" role="alert">
+          {issue}
+        </p>
+      )}
+      {error && (
+        <p className="text-sm font-semibold text-primary" role="alert">
+          {error}
+        </p>
+      )}
+      <Button type="submit" variant="outline" disabled={busy || !currentPassword || !!customerPasswordIssue(newPassword)}>
+        Update password
+      </Button>
+    </form>
   );
 }

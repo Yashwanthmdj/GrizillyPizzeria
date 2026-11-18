@@ -20,8 +20,8 @@ export const OUTLETS: Outlet[] = [
     hours: "11:00 AM - 11:00 PM",
     openHour: 11,
     closeHour: 23,
-    mapUrl: "https://maps.google.com/?q=Kavuri+Hills+Madhapur+Hyderabad",
-    phone: "9000000001",
+    mapUrl: "https://maps.app.goo.gl/9apAQMGRWYVwQNSi6",
+    phone: "7981104597",
     waitMinutes: 10,
     minutesPerOrder: 10,
     fallbackWaitMinutes: 10,
@@ -37,7 +37,7 @@ export const OUTLETS: Outlet[] = [
     openHour: 12,
     closeHour: 24,
     mapUrl: "https://maps.google.com/?q=Ayyappa+Society+Madhapur+Hyderabad",
-    phone: "9000000002",
+    phone: "7981104597",
     waitMinutes: 10,
     minutesPerOrder: 10,
     fallbackWaitMinutes: 10,
@@ -353,12 +353,12 @@ export const MENU: MenuItem[] = [
 
 export const DEFAULT_SETTINGS: ShopSettings = {
   taxPercent: 5,
-  packagingFee: 20,
+  packagingFee: 0,
   minimumOrder: 99,
   defaultPrepMinutes: 10,
-  phone: "9000000001",
-  whatsapp: "9000000001",
-  email: "hello@grizzlypizzeria.com",
+  phone: "7981104597",
+  whatsapp: "7981104597",
+  email: "thegrizzlypizzeria@gmail.com",
   refundText:
     "If the kitchen cannot fulfil an accepted order, we refund online payments to the original method within 3–5 working days. Counter payments are not charged until pickup.",
   cancellationText:

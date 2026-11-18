@@ -123,8 +123,8 @@ export interface Bill {
 
 export function billOptions(settings: ShopSettings, coupon: Coupon | null): BillOptions {
   return {
-    taxRate: settings.taxPercent / 100,
-    packagingFee: settings.packagingFee,
+    taxRate: (settings.taxPercent || TAX_RATE * 100) / 100,
+    packagingFee: 0,
     coupon: coupon ? { type: coupon.type, value: coupon.value } : null,
   };
 }
@@ -142,7 +142,7 @@ export function computeBill(
   const discount = reward + couponOff;
   const taxable = Math.max(0, subtotal - discount);
   const tax = Math.round(taxable * (options?.taxRate ?? TAX_RATE));
-  const packaging = Math.max(0, options?.packagingFee ?? 0);
+  const packaging = 0;
   const total = taxable + tax + packaging;
   return {
     subtotal,

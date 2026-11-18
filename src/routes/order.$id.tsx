@@ -136,9 +136,9 @@ function OrderPage() {
               : `Status: ${o.status}`
         }
       />
-      <div className="mx-auto max-w-5xl space-y-6 px-4 py-10 sm:px-6">
+      <div className="mx-auto max-w-5xl space-y-6 px-4 py-10 sm:px-6 print:max-w-none print:space-y-0 print:px-0 print:py-0">
         {live && (
-          <div className="flex flex-wrap items-center gap-3 rounded-3xl bg-cocoa p-5 text-cream">
+          <div className="flex flex-wrap items-center gap-3 rounded-3xl bg-cocoa p-5 text-cream print:hidden">
             <Timer className="size-8 text-secondary" />
             <div className="flex-1">
               <p className="text-sm text-cream/70">
@@ -155,8 +155,10 @@ function OrderPage() {
             ) : null}
           </div>
         )}
-        <OrderTracker order={o} />
-        <ul className="grid gap-2 rounded-3xl bg-card p-5 shadow-warm sm:grid-cols-2">
+        <div className="print:hidden">
+          <OrderTracker order={o} />
+        </div>
+        <ul className="grid gap-2 rounded-3xl bg-card p-5 shadow-warm sm:grid-cols-2 print:hidden">
           {o.lines.map((l) => (
             <li key={l.lineId || l.key} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm">
               <span className="min-w-0">
@@ -175,8 +177,8 @@ function OrderPage() {
             </li>
           ))}
         </ul>
-        <div className="grid gap-6 md:grid-cols-2">
-          <div className="ticket rounded-3xl bg-secondary p-6 text-center text-cocoa shadow-warm">
+        <div className="grid gap-6 md:grid-cols-2 print:block">
+          <div className="ticket rounded-3xl bg-secondary p-6 text-center text-cocoa shadow-warm print:hidden">
             {showQr ? (
               <>
                 <p className="text-sm font-bold uppercase tracking-widest text-primary-deep">
@@ -239,16 +241,32 @@ function OrderPage() {
               </div>
             )}
           </div>
-          <div className="rounded-3xl bg-card p-6 shadow-warm" id="bill">
-            <h2 className="text-2xl font-bold">Bill</h2>
-            <p className="text-xs text-muted-foreground">
-              {new Date(o.createdAt).toLocaleString("en-IN")} ·{" "}
-              {paymentCaption(o)}
+          <div
+            className="rounded-3xl bg-card p-6 shadow-warm print:mx-auto print:w-full print:max-w-[170mm] print:rounded-none print:bg-white print:p-0 print:shadow-none"
+            id="bill"
+          >
+            <div className="border-b border-cocoa/15 pb-3 text-center">
+              <p className="font-display text-2xl">Grizzly Pizzeria</p>
+              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">
+                100% vegetarian · Madhapur
+              </p>
+            </div>
+            <div className="mt-4 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-6 gap-y-1">
+              <h2 className="font-display text-3xl leading-none">#{o.number}</h2>
+              <p className="pt-1 text-right text-sm text-muted-foreground">
+                {new Date(o.createdAt).toLocaleString("en-IN")}
+              </p>
+              <p className="text-sm text-muted-foreground">{outlet?.short ?? outlet?.name}</p>
+              <p className="text-right text-sm font-semibold">{paymentCaption(o)}</p>
+            </div>
+            <p className="mt-2 text-sm">
+              {o.customerName}
+              {o.phone ? ` · ${o.phone}` : ""}
             </p>
             <div className="my-4">
               <BillLines lines={o.lines} />
             </div>
-            <div className="border-t pt-3">
+            <div className="ml-auto w-full max-w-xs border-t border-cocoa/15 pt-3">
               <Row k="Subtotal" v={inr(o.subtotal)} />
               {o.discount - (o.couponDiscount ?? 0) > 0 && (
                 <Row k="Reward discount" v={`- ${inr(o.discount - (o.couponDiscount ?? 0))}`} />
@@ -256,8 +274,7 @@ function OrderPage() {
               {(o.couponDiscount ?? 0) > 0 && (
                 <Row k={`Coupon ${o.couponCode ?? ""}`} v={`- ${inr(o.couponDiscount ?? 0)}`} />
               )}
-              {(o.packaging ?? 0) > 0 && <Row k="Packaging" v={inr(o.packaging ?? 0)} />}
-              <Row k="GST" v={inr(o.tax)} />
+              <Row k={`GST (${db.settings.taxPercent}%)`} v={inr(o.tax)} />
               <Row k="Total" v={inr(o.total)} bold />
               {o.pointsUsed > 0 && <Row k="Points used" v={`${o.pointsUsed}`} />}
               <Row
@@ -272,11 +289,14 @@ function OrderPage() {
               <Button
                 size="sm"
                 variant="success"
-                onClick={() =>
-                  toast("Opening WhatsApp", {
-                    description: "Nothing was actually sent.",
-                  })
-                }
+                onClick={() => {
+                  const text = `Grizzly Pizzeria order #${o.number}. Total ${inr(o.total)}.`;
+                  window.open(
+                    `https://wa.me/?text=${encodeURIComponent(text)}`,
+                    "_blank",
+                    "noopener,noreferrer",
+                  );
+                }}
               >
                 <MessageCircle /> Share on WhatsApp
               </Button>
@@ -285,10 +305,7 @@ function OrderPage() {
         </div>
         <div className="rounded-3xl bg-card p-6 shadow-warm print:hidden">
           <div className="flex items-center gap-2">
-            <h2 className="text-2xl font-bold">WhatsApp updates</h2>
-            <span className="rounded-full bg-warning px-2 py-0.5 text-xs font-bold text-warning-foreground">
-              Simulated
-            </span>
+            <h2 className="text-2xl font-bold">Order updates</h2>
           </div>
           <div className="mt-4 space-y-2 rounded-2xl bg-muted p-4">
             {o.history.map((h, i) => (

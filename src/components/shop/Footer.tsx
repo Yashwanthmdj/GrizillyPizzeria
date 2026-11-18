@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { Instagram, MessageCircle } from "lucide-react";
+import { MessageCircle } from "lucide-react";
 import { Logo } from "@/components/brand";
 import { DeliveryLinks } from "@/components/shop/DeliveryLinks";
 import { useDB } from "@/services/store";
@@ -30,7 +30,7 @@ const linkCls = "block py-1.5 text-sm text-primary-foreground/85 hover:text-seco
 export function Footer() {
   const db = useDB();
   return (
-    <footer className="bg-primary-deep text-primary-foreground grain">
+    <footer className="bg-primary-deep text-primary-foreground grain print:hidden">
       <div className="mx-auto w-full max-w-7xl px-4 py-10 sm:px-6 sm:py-12">
         <div className="grid grid-cols-1 gap-8 min-[480px]:grid-cols-2 lg:grid-cols-[1.4fr_1fr_1fr]">
           <div className="min-[480px]:col-span-2 lg:col-span-1">
@@ -40,15 +40,6 @@ export function Footer() {
               compromise.
             </p>
             <div className="mt-4 flex gap-2">
-              <a
-                href="https://instagram.com"
-                target="_blank"
-                rel="noreferrer"
-                aria-label="Instagram"
-                className="grid size-10 place-items-center rounded-full bg-primary transition hover:bg-secondary hover:text-primary-deep"
-              >
-                <Instagram className="size-5" />
-              </a>
               <a
                 href={`https://wa.me/91${db.settings.whatsapp}`}
                 target="_blank"

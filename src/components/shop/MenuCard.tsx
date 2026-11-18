@@ -31,7 +31,7 @@ export function MenuCard({
       initial={{ opacity: 0, y: 24 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.5, ease: EASE, delay: Math.min(index, 8) * 0.05 }}
-      whileHover={reduce ? undefined : { y: -4 }}
+      {...(reduce ? {} : { whileHover: { y: -4 } })}
       className={cn(
         "group relative flex h-full min-w-0 w-full flex-col overflow-hidden rounded-3xl bg-card text-left shadow-warm transition-shadow hover:shadow-lift",
         soldOut && "opacity-60 grayscale",

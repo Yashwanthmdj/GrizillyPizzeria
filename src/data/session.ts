@@ -13,6 +13,8 @@ export type AuthSession = {
   staffName?: string;
   phone?: string;
   customerName?: string;
+  /** Bumped when the password changes so older cookies stop working. */
+  credentialVersion?: number;
 };
 
 const SECRET_FILE = "session.key";

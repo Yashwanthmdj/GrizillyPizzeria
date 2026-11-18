@@ -37,7 +37,7 @@ function OrdersAdmin() {
       if (payment !== "all" && order.payment !== payment) return false;
       if (day && new Date(order.createdAt).toISOString().slice(0, 10) !== day) return false;
       return true;
-    });
+    }).sort((a, b) => b.createdAt - a.createdAt || b.number - a.number);
   }, [db.orders, q, outlet, status, payment, day]);
 
   const current = open ? (db.orders.find((o) => o.id === open.id) ?? open) : null;
@@ -54,6 +54,9 @@ function OrdersAdmin() {
   return (
     <div>
       <h1 className="text-4xl">Orders</h1>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Every order stays on this list, including collected and rejected ones.
+      </p>
       <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
         <input
           value={q}
@@ -114,6 +117,7 @@ function OrdersAdmin() {
             <thead className="text-xs uppercase tracking-widest text-muted-foreground">
               <tr>
                 <th className="px-4 py-3">Order</th>
+                <th>When</th>
                 <th>Customer</th>
                 <th>Outlet</th>
                 <th>Status</th>
@@ -132,6 +136,9 @@ function OrdersAdmin() {
                     >
                       #{order.number}
                     </button>
+                  </td>
+                  <td className="whitespace-nowrap text-muted-foreground">
+                    {new Date(order.createdAt).toLocaleString("en-IN")}
                   </td>
                   <td>
                     {order.customerName}

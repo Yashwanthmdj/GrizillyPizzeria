@@ -47,7 +47,7 @@ function SettingsAdmin() {
           return;
         }
         setError("");
-        await updateSettings({ ...form, ...parsed.data });
+        await updateSettings({ ...form, ...parsed.data, packagingFee: 0 });
         toast.success("Settings saved. Cart and checkout use them now.");
       }}
     >
@@ -57,11 +57,6 @@ function SettingsAdmin() {
       </p>
       <div className="grid gap-3 sm:grid-cols-2">
         <Num label="GST %" value={form.taxPercent} onChange={(taxPercent) => set({ taxPercent })} />
-        <Num
-          label="Packaging fee (Rs)"
-          value={form.packagingFee}
-          onChange={(packagingFee) => set({ packagingFee })}
-        />
         <Num
           label="Minimum order (Rs)"
           value={form.minimumOrder}
