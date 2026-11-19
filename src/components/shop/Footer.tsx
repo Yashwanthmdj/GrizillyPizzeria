@@ -23,6 +23,7 @@ const LEGAL = [
   { to: "/terms", label: "Terms" },
   { to: "/refund-policy", label: "Refunds" },
   { to: "/cancellation-policy", label: "Cancellations" },
+  { to: "/fssai", label: "FSSAI" },
 ] as const;
 
 const linkCls = "block py-1.5 text-sm text-primary-foreground/85 hover:text-secondary";
@@ -86,7 +87,12 @@ export function Footer() {
         </div>
       </div>
       <div className="border-t border-primary-foreground/10 px-4 py-4 text-center text-xs text-primary-foreground/60">
-        © {new Date().getFullYear()} Grizzly Pizzeria · Madhapur, Hyderabad
+        <p>© {new Date().getFullYear()} Grizzly Pizzeria · Madhapur, Hyderabad</p>
+        <p className="mt-1">
+          <Link to="/fssai" className="hover:text-secondary">
+            FSSAI Reg. No. 23626360000196
+          </Link>
+        </p>
       </div>
     </footer>
   );

@@ -16,6 +16,7 @@ import { Route as CancellationPolicyRouteImport } from './routes/cancellation-po
 import { Route as CartRouteImport } from './routes/cart'
 import { Route as CheckoutRouteImport } from './routes/checkout'
 import { Route as ContactRouteImport } from './routes/contact'
+import { Route as FssaiRouteImport } from './routes/fssai'
 import { Route as KitchenRouteImport } from './routes/kitchen'
 import { Route as MenuRouteImport } from './routes/menu'
 import { Route as OrdersRouteImport } from './routes/orders'
@@ -79,6 +80,11 @@ const CheckoutRoute = CheckoutRouteImport.update({
 const ContactRoute = ContactRouteImport.update({
   id: '/contact',
   path: '/contact',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const FssaiRoute = FssaiRouteImport.update({
+  id: '/fssai',
+  path: '/fssai',
   getParentRoute: () => rootRouteImport,
 } as any)
 const KitchenRoute = KitchenRouteImport.update({
@@ -238,6 +244,7 @@ export interface FileRoutesByFullPath {
   '/cart': typeof CartRoute
   '/checkout': typeof CheckoutRoute
   '/contact': typeof ContactRoute
+  '/fssai': typeof FssaiRoute
   '/kitchen': typeof KitchenRouteWithChildren
   '/menu': typeof MenuRoute
   '/orders': typeof OrdersRoute
@@ -275,6 +282,7 @@ export interface FileRoutesByTo {
   '/cart': typeof CartRoute
   '/checkout': typeof CheckoutRoute
   '/contact': typeof ContactRoute
+  '/fssai': typeof FssaiRoute
   '/menu': typeof MenuRoute
   '/orders': typeof OrdersRoute
   '/outlets': typeof OutletsRoute
@@ -313,6 +321,7 @@ export interface FileRoutesById {
   '/cart': typeof CartRoute
   '/checkout': typeof CheckoutRoute
   '/contact': typeof ContactRoute
+  '/fssai': typeof FssaiRoute
   '/kitchen': typeof KitchenRouteWithChildren
   '/menu': typeof MenuRoute
   '/orders': typeof OrdersRoute
@@ -353,6 +362,7 @@ export interface FileRouteTypes {
     | '/cart'
     | '/checkout'
     | '/contact'
+    | '/fssai'
     | '/kitchen'
     | '/menu'
     | '/orders'
@@ -390,6 +400,7 @@ export interface FileRouteTypes {
     | '/cart'
     | '/checkout'
     | '/contact'
+    | '/fssai'
     | '/menu'
     | '/orders'
     | '/outlets'
@@ -427,6 +438,7 @@ export interface FileRouteTypes {
     | '/cart'
     | '/checkout'
     | '/contact'
+    | '/fssai'
     | '/kitchen'
     | '/menu'
     | '/orders'
@@ -466,6 +478,7 @@ export interface RootRouteChildren {
   CartRoute: typeof CartRoute
   CheckoutRoute: typeof CheckoutRoute
   ContactRoute: typeof ContactRoute
+  FssaiRoute: typeof FssaiRoute
   KitchenRoute: typeof KitchenRouteWithChildren
   MenuRoute: typeof MenuRoute
   OrdersRoute: typeof OrdersRoute
@@ -532,6 +545,13 @@ declare module '@tanstack/react-router' {
       path: '/contact'
       fullPath: '/contact'
       preLoaderRoute: typeof ContactRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/fssai': {
+      id: '/fssai'
+      path: '/fssai'
+      fullPath: '/fssai'
+      preLoaderRoute: typeof FssaiRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/kitchen': {
@@ -793,6 +813,7 @@ const rootRouteChildren: RootRouteChildren = {
   CartRoute: CartRoute,
   CheckoutRoute: CheckoutRoute,
   ContactRoute: ContactRoute,
+  FssaiRoute: FssaiRoute,
   KitchenRoute: KitchenRouteWithChildren,
   MenuRoute: MenuRoute,
   OrdersRoute: OrdersRoute,

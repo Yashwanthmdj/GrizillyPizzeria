@@ -311,6 +311,13 @@ async function applyShopContacts() {
     next.email = SHOP_EMAIL;
     settingsChanged = true;
   }
+  if (
+    stored["cancellationText"] ===
+    "Cancel from My orders before the kitchen accepts. After accept, call the outlet — food already in the oven cannot be cancelled."
+  ) {
+    next.cancellationText = DEFAULT_SETTINGS.cancellationText;
+    settingsChanged = true;
+  }
   if (settingsChanged) {
     await exec("INSERT OR REPLACE INTO settings (id, data) VALUES ('shop', ?)", [JSON.stringify(next)]);
   }

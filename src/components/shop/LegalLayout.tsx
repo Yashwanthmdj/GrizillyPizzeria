@@ -7,16 +7,13 @@ const LINKS = [
   { to: "/terms", label: "Terms" },
   { to: "/refund-policy", label: "Refunds" },
   { to: "/cancellation-policy", label: "Cancellations" },
+  { to: "/fssai", label: "FSSAI" },
 ] as const;
 
 export function LegalLayout({ title, children }: { title: string; children: ReactNode }) {
   return (
     <ShopLayout>
-      <PageHead
-        eyebrow="Legal"
-        title={title}
-        sub="Placeholder text, to be replaced by the approved policy."
-      />
+      <PageHead eyebrow="Grizzly Pizzeria" title={title} sub="Madhapur, Hyderabad" />
       <div className="mx-auto grid max-w-5xl gap-8 px-4 py-10 sm:px-6 md:grid-cols-[180px_1fr]">
         <nav aria-label="Policies" className="flex flex-wrap gap-2 md:flex-col">
           {LINKS.map((link) => (
@@ -31,10 +28,9 @@ export function LegalLayout({ title, children }: { title: string; children: Reac
           ))}
         </nav>
         <article className="rounded-3xl bg-card p-6 shadow-warm sm:p-8">
-          <p className="mb-4 rounded-2xl bg-warning/30 px-4 py-3 text-sm font-semibold text-cocoa">
-            Placeholder text, to be replaced by the approved policy.
-          </p>
-          <div className="space-y-4 text-sm leading-relaxed text-foreground/90">{children}</div>
+          <div className="space-y-4 text-sm leading-relaxed text-foreground/90 [&_h2]:pt-2 [&_h2]:font-display [&_h2]:text-xl [&_h2]:text-foreground">
+            {children}
+          </div>
         </article>
       </div>
     </ShopLayout>

@@ -362,7 +362,7 @@ export const DEFAULT_SETTINGS: ShopSettings = {
   refundText:
     "If the kitchen cannot fulfil an accepted order, we refund online payments to the original method within 3–5 working days. Counter payments are not charged until pickup.",
   cancellationText:
-    "Cancel from My orders before the kitchen accepts. After accept, call the outlet — food already in the oven cannot be cancelled.",
+    "Call or WhatsApp 7981104597 with your order number before the kitchen accepts. After accept, food already in the oven cannot be cancelled.",
   zomatoUrl: "https://www.zomato.com/hyderabad/grizzly-pizzeria-madhapur/order",
   swiggyUrl: "",
 };
