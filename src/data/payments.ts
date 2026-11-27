@@ -220,6 +220,7 @@ export async function startOnlineCheckout(auth: AuthSession | null, input: Onlin
       outletId: input.outletId,
       redeemStepId: input.redeemStepId,
       couponCode: input.couponCode,
+      checkoutKey: input.checkoutKey,
       ...(input.notes ? { notes: input.notes } : {}),
       ...(input.scheduledFor ? { scheduledFor: input.scheduledFor } : {}),
     });

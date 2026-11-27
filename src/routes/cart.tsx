@@ -8,6 +8,7 @@ import { Row } from "@/components/shop/Bill";
 import { PageHead, ShopLayout, seo } from "@/components/shop/ShopLayout";
 import { useDB, useSession } from "@/services/store";
 import { applyCoupon, clearCoupon, setQty } from "@/services/api";
+import { resolveLineImage } from "@/lib/menu-images";
 import { billOptions, cartSubtotal, computeBill, inr, validateCoupon } from "@/services/pricing";
 
 export const Route = createFileRoute("/cart")({
@@ -42,7 +43,11 @@ function CartPage() {
           )}
           {s.cart.map((l) => (
             <li key={l.key} className="flex min-w-0 gap-3 rounded-3xl bg-card p-4 shadow-warm sm:gap-4">
-              <Img src={l.image} alt={l.name} className="size-16 shrink-0 rounded-2xl sm:size-20" />
+              <Img
+                src={resolveLineImage(l, db.menu)}
+                alt={l.name}
+                className="size-16 shrink-0 rounded-2xl sm:size-20"
+              />
               <div className="min-w-0 flex-1">
                 <div className="flex min-w-0 items-center gap-2">
                   <VegDot veg={l.veg} />

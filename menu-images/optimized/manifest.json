@@ -1,0 +1,170 @@
+{
+  "Dips/honey-chilli-dip.png": {
+    "card": "optimized/dips-honey-chilli-dip-52af6efc.webp",
+    "mobile": "optimized/dips-honey-chilli-dip-52af6efc-sm.webp",
+    "beforeBytes": 1707354,
+    "cardBytes": 18780,
+    "mobileBytes": 7002
+  },
+  "Dips/Marinara-dip.png": {
+    "card": "optimized/dips-marinara-dip-e7e40808.webp",
+    "mobile": "optimized/dips-marinara-dip-e7e40808-sm.webp",
+    "beforeBytes": 1696498,
+    "cardBytes": 15702,
+    "mobileBytes": 5862
+  },
+  "Dips/pestodip.png": {
+    "card": "optimized/dips-pestodip-37f81411.webp",
+    "mobile": "optimized/dips-pestodip-37f81411-sm.webp",
+    "beforeBytes": 1902871,
+    "cardBytes": 24624,
+    "mobileBytes": 8466
+  },
+  "Dips/Ranchi-dip.png": {
+    "card": "optimized/dips-ranchi-dip-c97758ea.webp",
+    "mobile": "optimized/dips-ranchi-dip-c97758ea-sm.webp",
+    "beforeBytes": 1743038,
+    "cardBytes": 18088,
+    "mobileBytes": 6454
+  },
+  "Folds/Caprse Sandwich.png": {
+    "card": "optimized/folds-caprse-sandwich-5e886d77.webp",
+    "mobile": "optimized/folds-caprse-sandwich-5e886d77-sm.webp",
+    "beforeBytes": 1919465,
+    "cardBytes": 25694,
+    "mobileBytes": 10048
+  },
+  "Folds/Krumsi Funngi.png": {
+    "card": "optimized/folds-krumsi-funngi-e238b735.webp",
+    "mobile": "optimized/folds-krumsi-funngi-e238b735-sm.webp",
+    "beforeBytes": 1867774,
+    "cardBytes": 23098,
+    "mobileBytes": 9566
+  },
+  "Folds/Panner Tikka.png": {
+    "card": "optimized/folds-panner-tikka-c4440558.webp",
+    "mobile": "optimized/folds-panner-tikka-c4440558-sm.webp",
+    "beforeBytes": 1810159,
+    "cardBytes": 23168,
+    "mobileBytes": 9498
+  },
+  "Fries/Chesse Peri peri.png": {
+    "card": "optimized/fries-chesse-peri-peri-4c52df4b.webp",
+    "mobile": "optimized/fries-chesse-peri-peri-4c52df4b-sm.webp",
+    "beforeBytes": 1824005,
+    "cardBytes": 27418,
+    "mobileBytes": 11174
+  },
+  "Fries/Chili Chese.png": {
+    "card": "optimized/fries-chili-chese-1caacb2e.webp",
+    "mobile": "optimized/fries-chili-chese-1caacb2e-sm.webp",
+    "beforeBytes": 1824005,
+    "cardBytes": 27418,
+    "mobileBytes": 11174
+  },
+  "Fries/Korean BBQ.png": {
+    "card": "optimized/fries-korean-bbq-96dcb335.webp",
+    "mobile": "optimized/fries-korean-bbq-96dcb335-sm.webp",
+    "beforeBytes": 1844659,
+    "cardBytes": 29104,
+    "mobileBytes": 11544
+  },
+  "Fries/periperi.png": {
+    "card": "optimized/fries-periperi-dfcd7c10.webp",
+    "mobile": "optimized/fries-periperi-dfcd7c10-sm.webp",
+    "beforeBytes": 1866666,
+    "cardBytes": 23616,
+    "mobileBytes": 9450
+  },
+  "Fries/Salted.png": {
+    "card": "optimized/fries-salted-17145c08.webp",
+    "mobile": "optimized/fries-salted-17145c08-sm.webp",
+    "beforeBytes": 1799495,
+    "cardBytes": 20686,
+    "mobileBytes": 8584
+  },
+  "Fries/Spicy Chipotla.png": {
+    "card": "optimized/fries-spicy-chipotla-5923ca24.webp",
+    "mobile": "optimized/fries-spicy-chipotla-5923ca24-sm.webp",
+    "beforeBytes": 1867379,
+    "cardBytes": 29878,
+    "mobileBytes": 12052
+  },
+  "GarlicBread/Angry Mushroom.png": {
+    "card": "optimized/garlicbread-angry-mushroom-ff00f17d.webp",
+    "mobile": "optimized/garlicbread-angry-mushroom-ff00f17d-sm.webp",
+    "beforeBytes": 1994169,
+    "cardBytes": 25882,
+    "mobileBytes": 10042
+  },
+  "GarlicBread/Classisc GB.png": {
+    "card": "optimized/garlicbread-classisc-gb-7ae14644.webp",
+    "mobile": "optimized/garlicbread-classisc-gb-7ae14644-sm.webp",
+    "beforeBytes": 1983826,
+    "cardBytes": 24440,
+    "mobileBytes": 8936
+  },
+  "GarlicBread/Grizzly chwf.png": {
+    "card": "optimized/garlicbread-grizzly-chwf-71921684.webp",
+    "mobile": "optimized/garlicbread-grizzly-chwf-71921684-sm.webp",
+    "beforeBytes": 1900230,
+    "cardBytes": 27370,
+    "mobileBytes": 10576
+  },
+  "GarlicBread/Jalpeno Tomato.png": {
+    "card": "optimized/garlicbread-jalpeno-tomato-2c660d8a.webp",
+    "mobile": "optimized/garlicbread-jalpeno-tomato-2c660d8a-sm.webp",
+    "beforeBytes": 1984744,
+    "cardBytes": 23680,
+    "mobileBytes": 9152
+  },
+  "GarlicBread/Pesto.png": {
+    "card": "optimized/garlicbread-pesto-9da8c82f.webp",
+    "mobile": "optimized/garlicbread-pesto-9da8c82f-sm.webp",
+    "beforeBytes": 2054437,
+    "cardBytes": 28076,
+    "mobileBytes": 10262
+  },
+  "Pizza's/Angry Mushroom.png": {
+    "card": "optimized/pizza-s-angry-mushroom-b52798f5.webp",
+    "mobile": "optimized/pizza-s-angry-mushroom-b52798f5-sm.webp",
+    "beforeBytes": 2014142,
+    "cardBytes": 26262,
+    "mobileBytes": 10070
+  },
+  "Pizza's/Bianca-Al-Truffl.png": {
+    "card": "optimized/pizza-s-bianca-al-truffl-ac245a22.webp",
+    "mobile": "optimized/pizza-s-bianca-al-truffl-ac245a22-sm.webp",
+    "beforeBytes": 2048341,
+    "cardBytes": 29922,
+    "mobileBytes": 11756
+  },
+  "Pizza's/Devil.png": {
+    "card": "optimized/pizza-s-devil-003711e1.webp",
+    "mobile": "optimized/pizza-s-devil-003711e1-sm.webp",
+    "beforeBytes": 2098364,
+    "cardBytes": 29456,
+    "mobileBytes": 11068
+  },
+  "Pizza's/Farmhouse.png": {
+    "card": "optimized/pizza-s-farmhouse-54744233.webp",
+    "mobile": "optimized/pizza-s-farmhouse-54744233-sm.webp",
+    "beforeBytes": 2030200,
+    "cardBytes": 27846,
+    "mobileBytes": 10794
+  },
+  "Pizza's/Margrita-Pizza.png": {
+    "card": "optimized/pizza-s-margrita-pizza-9036f807.webp",
+    "mobile": "optimized/pizza-s-margrita-pizza-9036f807-sm.webp",
+    "beforeBytes": 2074871,
+    "cardBytes": 29734,
+    "mobileBytes": 10838
+  },
+  "Pizza's/Pesto-Pizza.png": {
+    "card": "optimized/pizza-s-pesto-pizza-ed523466.webp",
+    "mobile": "optimized/pizza-s-pesto-pizza-ed523466-sm.webp",
+    "beforeBytes": 2084345,
+    "cardBytes": 30194,
+    "mobileBytes": 11660
+  }
+}

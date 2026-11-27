@@ -7,7 +7,8 @@ const LOGO = "/brand/logo.png";
 const BEAR = "/brand/bear.png";
 
 export const EASE = [0.22, 1, 0.36, 1] as const;
-export const INTRO_MS = 5500;
+/** Landing splash duration — keep 2–3s so first paint feels quick on mobile. */
+export const INTRO_MS = 2500;
 
 export function Logo({ className, onRed = true }: { className?: string; onRed?: boolean }) {
   return (
@@ -53,7 +54,7 @@ export function LoadingScreen({
   return (
     <motion.div
       animate={{ opacity: fading ? 0 : 1 }}
-      transition={{ duration: 0.45, ease: EASE }}
+      transition={{ duration: 0.3, ease: EASE }}
       className="pointer-events-none fixed top-0 left-0 z-[100] flex h-dvh w-dvw items-center justify-center overflow-hidden bg-hero grain"
       role="status"
       aria-label="Loading Grizzly Pizzeria"
@@ -91,7 +92,7 @@ export function LoadingScreen({
             transition={
               reduce
                 ? { duration: 0.2 }
-                : { duration: 1.8, ease: EASE, repeat: Infinity, delay: 1.05 }
+                : { duration: 1.4, ease: EASE, repeat: Infinity, delay: 0.35 }
             }
           >
             <BearMark className="h-44 w-auto max-h-[30dvh] drop-shadow-xl sm:h-52 sm:max-h-[34dvh]" />
@@ -169,18 +170,36 @@ export function Skeleton({ className }: { className?: string }) {
   return <div className={cn("animate-pulse rounded-2xl bg-muted", className)} />;
 }
 
-export function Img({ src, alt, className }: { src: string; alt: string; className?: string }) {
+export function Img({
+  src,
+  alt,
+  className,
+  srcSet,
+  sizes = "(max-width: 640px) 45vw, 280px",
+  priority = false,
+}: {
+  src: string;
+  alt: string;
+  className?: string;
+  srcSet?: string | undefined;
+  sizes?: string | undefined;
+  /** Eager-load above-the-fold menu images. */
+  priority?: boolean | undefined;
+}) {
   return (
     <img
       src={src}
       alt={alt}
-      loading="lazy"
+      {...(srcSet ? { srcSet, sizes } : {})}
+      loading={priority ? "eager" : "lazy"}
       decoding="async"
+      {...(priority ? { fetchPriority: "high" as const } : { fetchPriority: "low" as const })}
       width={640}
       height={477}
       className={cn("bg-white object-contain", className)}
       onError={(e) => {
         (e.currentTarget as HTMLImageElement).src = BEAR;
+        (e.currentTarget as HTMLImageElement).removeAttribute("srcset");
         (e.currentTarget as HTMLImageElement).classList.add("object-contain", "p-6");
       }}
     />

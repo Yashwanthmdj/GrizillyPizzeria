@@ -1,0 +1,89 @@
+import { canTransition } from "./orders";
+import type { MenuItem, Order, OrderStatus } from "./types";
+
+/** Mirror kitchen status transitions locally before the server responds. */
+export function optimisticOrderStatus(current: Order, status: OrderStatus, reason?: string): Order {
+  if (status !== "Collected" && !canTransition(current.status, status)) {
+    throw new Error(`Can't move an order from ${current.status} to ${status}.`);
+  }
+  if (status === "Rejected" && !reason?.trim()) throw new Error("A reject reason is required.");
+  const now = Date.now();
+  let lines = current.lines;
+  if (status === "Preparing") {
+    lines = lines.map((l) =>
+      l.lineStatus === "queued" ? { ...l, lineStatus: "preparing" as const, startedAt: now } : l,
+    );
+  }
+  if (status === "Ready") {
+    lines = lines.map((l) =>
+      l.lineStatus !== "collected" ? { ...l, lineStatus: "ready" as const, readyAt: l.readyAt ?? now } : l,
+    );
+  }
+  if (status === "Collected") {
+    lines = lines.map((l) =>
+      l.lineStatus === "ready" ? { ...l, lineStatus: "collected" as const, collectedAt: now } : l,
+    );
+  }
+  return {
+    ...current,
+    status: status === "Collected" && lines.every((l) => l.lineStatus === "collected") ? "Collected" : status,
+    lines,
+    rejectReason: reason ?? current.rejectReason,
+    history: [...current.history, { status, at: now }],
+    pendingSync: true,
+  };
+}
+
+export function optimisticLineReady(current: Order, lineId: string): Order {
+  const now = Date.now();
+  const lines = current.lines.map((l) =>
+    l.lineId === lineId && l.lineStatus !== "collected"
+      ? { ...l, lineStatus: "ready" as const, readyAt: now }
+      : l,
+  );
+  const open = lines.filter((l) => l.lineStatus !== "collected");
+  let status = current.status;
+  let history = current.history;
+  if (current.status === "Placed" || current.status === "Accepted") {
+    status = "Preparing";
+    history = [...history, { status: "Preparing" as const, at: now }];
+  }
+  if (open.length && open.every((l) => l.lineStatus === "ready")) {
+    status = "Ready";
+    history = [...history, { status: "Ready" as const, at: now }];
+  }
+  return { ...current, status, lines, history, pendingSync: true };
+}
+
+export function optimisticMenuAvailability(
+  item: MenuItem,
+  outletId: string,
+  available: boolean,
+): MenuItem {
+  return {
+    ...item,
+    availability: { ...item.availability, [outletId]: available },
+  };
+}
+
+/** Prefer the newer order; server-confirmed always beats pending optimistic. */
+export function preferOrder(a: Order, b: Order): Order {
+  if (a.pendingSync && !b.pendingSync) return stripPending(b);
+  if (b.pendingSync && !a.pendingSync) return stripPending(a);
+  const aAt = a.history[a.history.length - 1]?.at ?? a.createdAt;
+  const bAt = b.history[b.history.length - 1]?.at ?? b.createdAt;
+  if (bAt !== aAt) return bAt > aAt ? stripPending(b) : stripPending(a);
+  const rank = (s: OrderStatus) =>
+    ["Placed", "Accepted", "Preparing", "Ready", "Collected", "Rejected"].indexOf(s);
+  return rank(b.status) >= rank(a.status) ? stripPending(b) : stripPending(a);
+}
+
+function stripPending(order: Order): Order {
+  if (!order.pendingSync) return order;
+  const { pendingSync: _p, ...rest } = order;
+  return rest;
+}
+
+export function confirmedOrder(order: Order): Order {
+  return stripPending(order);
+}

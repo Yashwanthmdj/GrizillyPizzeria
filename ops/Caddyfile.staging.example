@@ -1,0 +1,51 @@
+# Staging / future production reverse-proxy template.
+# DO NOT apply to the live VPS until explicitly approved.
+#
+# Goals:
+# - gzip + zstd for HTML/JS/CSS/JSON
+# - long-cache hashed static assets
+# - never buffer or compress SSE (/api/sync/stream)
+# - no-store for dynamic order / auth / sync JSON
+
+{
+	# Optional global options for staging only
+	# auto_https off
+}
+
+{$GRIZZLY_SITE_ADDRESS:localhost} {
+	encode zstd gzip {
+		# Leave SSE uncompressed so events flush immediately.
+		# Caddy skips encoding when Content-Type is text/event-stream by default
+		# in recent versions; keep this match explicit for safety.
+	}
+
+	# Hashed Vite assets + optimized menu WebP
+	@static path /assets/* /brand/* /menu-images/*
+	header @static Cache-Control "public, max-age=31536000, immutable"
+
+	# Dynamic / private — never cache at the edge
+	@nocache path /api/sync/* /api/payments/* /api/webhooks/* /_serverFn/*
+	header @nocache Cache-Control "no-store"
+
+	# SSE: disable proxy buffering hints (nginx-compatible header already set by app)
+	@sse path /api/sync/stream
+	header @sse {
+		Cache-Control "no-cache, no-transform"
+		X-Accel-Buffering "no"
+	}
+	# Do not wrap SSE in encode — flush immediately
+	handle @sse {
+		reverse_proxy 127.0.0.1:3000 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:3000
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

@@ -31,7 +31,15 @@ async function identities() {
 
 async function staffActor(): Promise<AuthSession | null> {
   const { staff } = await identities();
-  return staff;
+  if (!staff?.username) return null;
+  const { activeStaff } = await import("@/data/repo");
+  const live = await activeStaff(staff);
+  if (!live) {
+    const { staffAuth } = await import("@/data/session");
+    await (await staffAuth()).clear();
+    return null;
+  }
+  return live;
 }
 
 async function customerActor(): Promise<AuthSession | null> {
@@ -52,21 +60,44 @@ export const getShopFn = createServerFn({ method: "GET" }).handler(async () => {
   return snapshot(await identities());
 });
 
+/** Incremental changes since a sync version token. Gap → client must full-snapshot. */
+export const getSyncFn = createServerFn({ method: "GET" })
+  .validator(z.object({ since: z.number().int().nonnegative() }))
+  .handler(async ({ data }) => {
+    const { changesSince, filterSyncEvents, syncAudienceFromIdent } = await import("@/data/sync-bus");
+    const ident = await identities();
+    const audience = syncAudienceFromIdent(ident);
+    const batch = changesSince(data.since);
+    if (batch.gap) {
+      return { version: batch.version, resync: true as const, events: [] };
+    }
+    return {
+      version: batch.version,
+      resync: false as const,
+      events: filterSyncEvents(batch.events, audience),
+    };
+  });
+
 export const getAuthFn = createServerFn({ method: "GET" }).handler(async () => {
   const { customer, staff } = await identities();
-  const { activeCustomer } = await import("@/data/repo");
+  const { activeCustomer, activeStaff } = await import("@/data/repo");
   const liveCustomer = await activeCustomer(customer);
   if (customer?.phone && !liveCustomer) {
     const { customerAuth } = await import("@/data/session");
     await (await customerAuth()).clear();
   }
+  const liveStaff = await activeStaff(staff);
+  if (staff?.username && !liveStaff) {
+    const { staffAuth } = await import("@/data/session");
+    await (await staffAuth()).clear();
+  }
   return {
-    staff: staff
+    staff: liveStaff
       ? {
-          username: staff.username!,
-          name: staff.staffName ?? staff.username!,
-          role: staff.role!,
-          outletId: staff.outletId,
+          username: liveStaff.username!,
+          name: liveStaff.staffName ?? liveStaff.username!,
+          role: liveStaff.role!,
+          outletId: liveStaff.outletId,
         }
       : null,
     phone: liveCustomer?.phone ?? null,
@@ -81,15 +112,28 @@ export const staffLoginFn = createServerFn({ method: "POST" })
     const { staffAuth } = await import("@/data/session");
     const staff = await staffLogin(data.username, data.password);
     const session = await staffAuth();
-    await session.clear();
+    // Update in place — clearing first can race with concurrent staff requests.
     await session.update({
       kind: "staff",
       username: staff.username,
       role: staff.role,
       staffName: staff.name,
+      credentialVersion: staff.credentialVersion,
       ...(staff.outletId ? { outletId: staff.outletId } : {}),
     });
-    return staff;
+    return {
+      username: staff.username,
+      name: staff.name,
+      role: staff.role,
+      ...(staff.outletId ? { outletId: staff.outletId } : {}),
+    };
+  });
+
+export const rotateStaffPasswordFromEnvFn = createServerFn({ method: "POST" })
+  .validator(z.object({ username: z.string().min(1).max(64) }))
+  .handler(async ({ data }) => {
+    const { rotateStaffPasswordFromEnv } = await import("@/data/repo");
+    return rotateStaffPasswordFromEnv(await staffActor(), data.username);
   });
 
 export const staffLogoutFn = createServerFn({ method: "POST" }).handler(async () => {
@@ -258,16 +302,32 @@ export const placeOrderFn = createServerFn({ method: "POST" })
       outletId: z.string().nullable(),
       redeemStepId: z.string().nullable(),
       couponCode: z.string().nullable(),
+      checkoutKey: z.string().min(8).max(80).optional(),
     }),
   )
   .handler(async ({ data }) => {
     const { placeOrder } = await import("@/data/repo");
-    const { notes, scheduledFor, ...rest } = data;
+    const { notes, scheduledFor, checkoutKey, ...rest } = data;
     return placeOrder(await customerActor(), {
       ...rest,
       ...(notes ? { notes } : {}),
       ...(scheduledFor ? { scheduledFor } : {}),
+      ...(checkoutKey ? { checkoutKey } : {}),
     });
+  });
+
+export const validateCheckoutFn = createServerFn({ method: "POST" })
+  .validator(
+    z.object({
+      cart: z.array(cartLineSchema).min(1),
+      outletId: z.string().nullable(),
+      redeemStepId: z.string().nullable(),
+      couponCode: z.string().nullable(),
+    }),
+  )
+  .handler(async ({ data }) => {
+    const { validateCheckout } = await import("@/data/repo");
+    return validateCheckout(await customerActor(), data);
   });
 
 export const setOrderStatusFn = createServerFn({ method: "POST" })
@@ -280,14 +340,18 @@ export const setOrderStatusFn = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }) => {
     const { setOrderStatus } = await import("@/data/repo");
-    return setOrderStatus(await staffActor(), data.id, data.status as OrderStatus, data.reason);
+    const { getSyncVersion } = await import("@/data/sync-bus");
+    const order = await setOrderStatus(await staffActor(), data.id, data.status as OrderStatus, data.reason);
+    return { order, syncVersion: getSyncVersion() };
   });
 
 export const setLineReadyFn = createServerFn({ method: "POST" })
   .validator(z.object({ orderId: z.string(), lineId: z.string() }))
   .handler(async ({ data }) => {
     const { setLineReady } = await import("@/data/repo");
-    return setLineReady(await staffActor(), data.orderId, data.lineId);
+    const { getSyncVersion } = await import("@/data/sync-bus");
+    const order = await setLineReady(await staffActor(), data.orderId, data.lineId);
+    return { order, syncVersion: getSyncVersion() };
   });
 
 export const verifyScanFn = createServerFn({ method: "POST" })
@@ -308,8 +372,9 @@ export const updateOutletFn = createServerFn({ method: "POST" })
   .validator(z.object({ id: z.string(), patch: z.record(z.any()) }))
   .handler(async ({ data }) => {
     const { updateOutlet } = await import("@/data/repo");
-    await updateOutlet(await staffActor(), data.id, data.patch as Partial<Outlet>);
-    return { ok: true };
+    const { getSyncVersion } = await import("@/data/sync-bus");
+    const outlet = await updateOutlet(await staffActor(), data.id, data.patch as Partial<Outlet>);
+    return { outlet, syncVersion: getSyncVersion() };
   });
 
 export const createOutletFn = createServerFn({ method: "POST" })
@@ -343,8 +408,24 @@ export const upsertMenuItemFn = createServerFn({ method: "POST" })
   .validator(z.object({ item: z.any() }))
   .handler(async ({ data }) => {
     const { upsertMenuItem } = await import("@/data/repo");
-    await upsertMenuItem(await staffActor(), data.item as MenuItem);
-    return { ok: true };
+    const { getSyncVersion } = await import("@/data/sync-bus");
+    const item = await upsertMenuItem(await staffActor(), data.item as MenuItem);
+    return { item, syncVersion: getSyncVersion() };
+  });
+
+export const setMenuAvailabilityFn = createServerFn({ method: "POST" })
+  .validator(
+    z.object({
+      itemId: z.string().min(1),
+      outletId: z.string().min(1),
+      available: z.boolean(),
+    }),
+  )
+  .handler(async ({ data }) => {
+    const { setMenuAvailability } = await import("@/data/repo");
+    const { getSyncVersion } = await import("@/data/sync-bus");
+    const item = await setMenuAvailability(await staffActor(), data.itemId, data.outletId, data.available);
+    return { item, syncVersion: getSyncVersion() };
   });
 
 export const deleteMenuItemFn = createServerFn({ method: "POST" })
@@ -457,8 +538,7 @@ export const setWorkerActiveFn = createServerFn({ method: "POST" })
   .validator(z.object({ id: z.string(), active: z.boolean() }))
   .handler(async ({ data }) => {
     const { setWorkerActive } = await import("@/data/repo");
-    await setWorkerActive(await staffActor(), data.id, data.active);
-    return { ok: true };
+    return setWorkerActive(await staffActor(), data.id, data.active);
   });
 
 export const clockWorkerFn = createServerFn({ method: "POST" })

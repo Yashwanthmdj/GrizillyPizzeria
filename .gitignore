@@ -9,6 +9,12 @@ lerna-debug.log*
 
 node_modules
 /data
+/staging/data
+/staging/.env
+/staging/reports
+/staging/load-runs
+/tmp
+.tmp-*
 .env
 .env.local
 dist

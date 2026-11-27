@@ -24,6 +24,7 @@ import {
   markCounterCollectedFn,
   paymentStatusFn,
   placeOrderFn,
+  validateCheckoutFn,
   confirmRazorpayPaymentFn,
   resumeRazorpayCheckoutFn,
   startRazorpayCheckoutFn,
@@ -42,10 +43,29 @@ import {
   updateProfileFn,
   updateSettingsFn,
   upsertMenuItemFn,
+  setMenuAvailabilityFn,
+  rotateStaffPasswordFromEnvFn,
   verifyScanFn,
 } from "@/services/rpc";
 import { cartSubtotal, unitPrice, validateCoupon } from "./pricing";
-import { getDB, getSession, refreshShop, setSession, upsertLocalOrder } from "./store";
+import {
+  confirmedOrder,
+  optimisticLineReady,
+  optimisticMenuAvailability,
+  optimisticOrderStatus,
+} from "./optimistic";
+import {
+  advanceSyncVersion,
+  getDB,
+  getSession,
+  refreshShop,
+  setSession,
+  upsertLocalAttendance,
+  upsertLocalMenuItem,
+  upsertLocalOrder,
+  upsertLocalOutlet,
+  upsertLocalWorker,
+} from "./store";
 import type {
   CartLine,
   Coupon,
@@ -60,8 +80,21 @@ import type {
 } from "./types";
 import type { Period } from "./analytics";
 
+/** Full snapshot — login / identity / rare owner catalog changes only. */
 function bump() {
   return refreshShop();
+}
+
+const inflight = new Map<string, Promise<unknown>>();
+
+function singleFlight<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const existing = inflight.get(key);
+  if (existing) return existing as Promise<T>;
+  const pending = run().finally(() => {
+    if (inflight.get(key) === pending) inflight.delete(key);
+  });
+  inflight.set(key, pending);
+  return pending;
 }
 
 export async function selectOutlet(outletId: string) {
@@ -231,11 +264,36 @@ function finishPaidCheckout(orderId: string) {
   }));
 }
 
+export async function validateCheckoutCart() {
+  const s = getSession();
+  const result = await validateCheckoutFn({
+    data: {
+      cart: s.cart,
+      outletId: s.outletId,
+      redeemStepId: s.redeemStepId,
+      couponCode: s.couponCode,
+    },
+  });
+  if (result.priceChanged) {
+    setSession((ss) => ({
+      ...ss,
+      cart: result.lines.map((line, i) => ({
+        ...ss.cart[i]!,
+        ...line,
+        key: ss.cart[i]!.key,
+        lineId: ss.cart[i]!.lineId || line.lineId,
+      })),
+    }));
+  }
+  return result;
+}
+
 export async function startRazorpayCheckout(input: {
   name: string;
   notes?: string | undefined;
   scheduledFor?: number | undefined;
 }) {
+  await validateCheckoutCart();
   const { notes, scheduledFor, ...rest } = checkoutPayload(input);
   const session = await startRazorpayCheckoutFn({
     data: {
@@ -246,8 +304,7 @@ export async function startRazorpayCheckout(input: {
   });
   rememberOrder(session.orderId);
   if (session.alreadyPaid) finishPaidCheckout(session.orderId);
-  await bump();
-  // Keep My Orders populated even if the next poll is slow.
+  // Keep My Orders populated even if the next sync is slow.
   const local = getDB().orders.find((o) => o.id === session.orderId);
   if (local) upsertLocalOrder(local);
   return session;
@@ -256,7 +313,6 @@ export async function startRazorpayCheckout(input: {
 export async function resumeRazorpayCheckout(orderId: string) {
   const session = await resumeRazorpayCheckoutFn({ data: { orderId } });
   if (session.alreadyPaid) finishPaidCheckout(session.orderId);
-  await bump();
   return session;
 }
 
@@ -268,28 +324,33 @@ export async function verifyRazorpayPayment(input: {
 }) {
   const order = await verifyRazorpayPaymentFn({ data: input });
   if (order.paid) finishPaidCheckout(order.id);
-  await bump();
+  upsertLocalOrder(order);
   return order;
 }
 
 export async function confirmRazorpayPayment(orderId: string) {
   const result = await confirmRazorpayPaymentFn({ data: { orderId } });
   if (result.paid) finishPaidCheckout(result.orderId);
-  await bump();
   return result;
 }
 
 export async function fetchPaymentStatus(orderId: string) {
   const status = await paymentStatusFn({ data: { orderId } });
   if (status.paid && status.payment === "online") finishPaidCheckout(status.orderId);
-  await bump();
   return status;
 }
 
 export async function markCounterCollected(orderId: string) {
   const order = await markCounterCollectedFn({ data: { orderId } });
-  await bump();
+  upsertLocalOrder(confirmedOrder(order));
   return order;
+}
+
+/** Survives network retries for the same counter checkout attempt; cleared after success. */
+let counterCheckoutAttemptKey: string | null = null;
+
+function newCheckoutAttemptKey() {
+  return `chk_${uid()}${uid()}`.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40);
 }
 
 export async function placeOrder(input: {
@@ -299,28 +360,36 @@ export async function placeOrder(input: {
   scheduledFor?: number | undefined;
 }) {
   const s = getSession();
-  const order = await placeOrderFn({
-    data: {
-      payment: input.payment,
-      name: input.name,
-      notes: input.notes,
-      scheduledFor: input.scheduledFor,
-      cart: s.cart,
-      outletId: s.outletId,
-      redeemStepId: s.redeemStepId,
-      couponCode: s.couponCode,
-    },
+  const dedupeKey = checkoutKeyFor(s, input);
+  if (!counterCheckoutAttemptKey) counterCheckoutAttemptKey = newCheckoutAttemptKey();
+  const attemptKey = counterCheckoutAttemptKey;
+  return singleFlight(`place:${dedupeKey}`, async () => {
+    await validateCheckoutCart();
+    const live = getSession();
+    const order = await placeOrderFn({
+      data: {
+        payment: input.payment,
+        name: input.name,
+        notes: input.notes,
+        scheduledFor: input.scheduledFor,
+        cart: live.cart,
+        outletId: live.outletId,
+        redeemStepId: live.redeemStepId,
+        couponCode: live.couponCode,
+        checkoutKey: attemptKey,
+      },
+    });
+    counterCheckoutAttemptKey = null;
+    setSession((ss) => ({
+      ...ss,
+      cart: [],
+      redeemStepId: null,
+      couponCode: null,
+      myOrders: [order.id, ...ss.myOrders.filter((id) => id !== order.id)],
+    }));
+    upsertLocalOrder(order);
+    return order;
   });
-  setSession((ss) => ({
-    ...ss,
-    cart: [],
-    redeemStepId: null,
-    couponCode: null,
-    myOrders: [order.id, ...ss.myOrders.filter((id) => id !== order.id)],
-  }));
-  upsertLocalOrder(order);
-  await bump();
-  return order;
 }
 
 export async function reorder(orderId: string) {
@@ -359,13 +428,40 @@ export async function reorder(orderId: string) {
 }
 
 export async function setOrderStatus(id: string, status: OrderStatus, reason?: string) {
-  await setOrderStatusFn({ data: { id, status, reason } });
-  await bump();
+  return singleFlight(`order-status:${id}`, async () => {
+    const prev = getDB().orders.find((o) => o.id === id);
+    if (!prev) throw new Error("Order not found.");
+    if (prev.pendingSync) throw new Error("Still confirming the previous update…");
+    const optimistic = optimisticOrderStatus(prev, status, reason);
+    upsertLocalOrder(optimistic);
+    try {
+      const result = await setOrderStatusFn({ data: { id, status, reason } });
+      upsertLocalOrder(confirmedOrder(result.order));
+      advanceSyncVersion(result.syncVersion);
+      return result.order;
+    } catch (error) {
+      upsertLocalOrder(prev);
+      throw error;
+    }
+  });
 }
 
 export async function setLineReady(orderId: string, lineId: string) {
-  await setLineReadyFn({ data: { orderId, lineId } });
-  await bump();
+  return singleFlight(`line-ready:${orderId}:${lineId}`, async () => {
+    const prev = getDB().orders.find((o) => o.id === orderId);
+    if (!prev) throw new Error("Order not found.");
+    if (prev.pendingSync) throw new Error("Still confirming the previous update…");
+    upsertLocalOrder(optimisticLineReady(prev, lineId));
+    try {
+      const result = await setLineReadyFn({ data: { orderId, lineId } });
+      upsertLocalOrder(confirmedOrder(result.order));
+      advanceSyncVersion(result.syncVersion);
+      return result.order;
+    } catch (error) {
+      upsertLocalOrder(prev);
+      throw error;
+    }
+  });
 }
 
 export type ScanResult = { ok: true; order: Order } | { ok: false; reason: string; order?: Order };
@@ -375,7 +471,7 @@ export async function verifyScan(raw: string, outletId: string): Promise<ScanRes
 
 export async function confirmPickup(orderId: string) {
   const order = await confirmPickupFn({ data: { orderId } });
-  await bump();
+  upsertLocalOrder(confirmedOrder(order));
   return order;
 }
 
@@ -390,21 +486,55 @@ export async function createOutlet(input: {
   minutesPerOrder?: number;
 }) {
   const outlet = await createOutletFn({ data: input });
+  upsertLocalOutlet(outlet);
   await bump();
   return outlet;
 }
 
 export async function updateOutlet(id: string, patch: Partial<Outlet>) {
-  await updateOutletFn({ data: { id, patch } });
-  await bump();
+  const prev = getDB().outlets.find((o) => o.id === id);
+  if (prev) upsertLocalOutlet({ ...prev, ...patch, id });
+  try {
+    const result = await updateOutletFn({ data: { id, patch } });
+    upsertLocalOutlet(result.outlet);
+    advanceSyncVersion(result.syncVersion);
+    return result.outlet;
+  } catch (error) {
+    if (prev) upsertLocalOutlet(prev);
+    throw error;
+  }
 }
 export async function upsertMenuItem(item: MenuItem) {
-  await upsertMenuItemFn({ data: { item } });
-  await bump();
+  const result = await upsertMenuItemFn({ data: { item } });
+  upsertLocalMenuItem(result.item);
+  advanceSyncVersion(result.syncVersion);
+  return result.item;
 }
+
+export async function setMenuAvailability(itemId: string, outletId: string, available: boolean) {
+  return singleFlight(`menu-avail:${itemId}:${outletId}`, async () => {
+    const prev = getDB().menu.find((m) => m.id === itemId);
+    if (!prev) throw new Error("Item not found.");
+    upsertLocalMenuItem(optimisticMenuAvailability(prev, outletId, available));
+    try {
+      const result = await setMenuAvailabilityFn({ data: { itemId, outletId, available } });
+      upsertLocalMenuItem(result.item);
+      advanceSyncVersion(result.syncVersion);
+      return result.item;
+    } catch (error) {
+      upsertLocalMenuItem(prev);
+      throw error;
+    }
+  });
+}
+
 export async function deleteMenuItem(id: string) {
   await deleteMenuItemFn({ data: { id } });
   await bump();
+}
+
+export async function rotateStaffPasswordFromEnv(username: string) {
+  return rotateStaffPasswordFromEnvFn({ data: { username } });
 }
 export async function updateLoyalty(rule: LoyaltyRule) {
   await updateLoyaltyFn({ data: { rule } });
@@ -478,21 +608,22 @@ export async function addWorker(input: {
   role: KitchenWorker["role"];
 }) {
   const worker = await addWorkerFn({ data: input });
-  await bump();
+  upsertLocalWorker(worker);
   return worker;
 }
 export async function setWorkerActive(id: string, active: boolean) {
-  await setWorkerActiveFn({ data: { id, active } });
-  await bump();
+  const worker = await setWorkerActiveFn({ data: { id, active } });
+  upsertLocalWorker(worker);
+  return worker;
 }
 export async function clockWorker(workerId: string, action: "in" | "out") {
   const rec = await clockWorkerFn({ data: { workerId, action } });
-  await bump();
+  if (rec && "workerId" in rec) upsertLocalAttendance(rec);
   return rec;
 }
 export async function setItemPrep(itemId: string, prepMinutes: number) {
   const item = await setItemPrepFn({ data: { itemId, prepMinutes } });
-  await bump();
+  upsertLocalMenuItem(item);
   return item;
 }
 

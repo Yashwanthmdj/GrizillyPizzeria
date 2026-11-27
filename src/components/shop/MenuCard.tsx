@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { motion, useReducedMotion } from "framer-motion";
 import { Plus } from "lucide-react";
 import { EASE, Img, VegDot } from "@/components/brand";
+import { menuImageSrcSet } from "@/services/menu-photos";
 import { itemSlug } from "@/services/slug";
 import { inr, itemPrice } from "@/services/pricing";
 import type { MenuItem } from "@/services/types";
@@ -46,6 +47,8 @@ export function MenuCard({
         <Img
           src={item.image}
           alt=""
+          srcSet={menuImageSrcSet(item.image)}
+          priority={index < 4}
           className="size-full object-contain transition-transform duration-500 group-hover:scale-105"
         />
         {item.badge && (

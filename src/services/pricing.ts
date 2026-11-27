@@ -1,3 +1,4 @@
+import { compactLineImage } from "@/lib/menu-images";
 import type {
   CartLine,
   Coupon,
@@ -46,7 +47,8 @@ export function repriceLines(lines: CartLine[], menu: MenuItem[], outletId: stri
     return {
       ...rest,
       name: item.name,
-      image: item.image,
+      // Never copy data-URL / huge blobs onto cart or order lines.
+      image: compactLineImage(item.image),
       veg: true,
       ...(size ? { size } : {}),
       toppings,

@@ -57,6 +57,24 @@ export default {
         const { handleInteraktWebhook } = await import("./data/interakt-webhook");
         return await handleInteraktWebhook(request);
       }
+      if (url.pathname.startsWith("/menu-images/uploads/")) {
+        const { uploadFilePathFromUrl } = await import("./data/menu-image-store");
+        const { readFileSync, existsSync } = await import("node:fs");
+        const filePath = uploadFilePathFromUrl(url.pathname);
+        if (!filePath || !existsSync(filePath)) {
+          return new Response("Not found", { status: 404 });
+        }
+        const body = readFileSync(filePath);
+        return new Response(body, {
+          status: 200,
+          headers: {
+            "content-type": "image/webp",
+            // Versioned upload filenames — long-lived browser cache.
+            "cache-control": "public, max-age=31536000, immutable",
+            "x-content-type-options": "nosniff",
+          },
+        });
+      }
 
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);

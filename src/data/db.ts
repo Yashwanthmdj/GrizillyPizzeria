@@ -65,7 +65,8 @@ CREATE TABLE IF NOT EXISTS orders (
   phone TEXT NOT NULL,
   status TEXT NOT NULL,
   created_at INTEGER NOT NULL,
-  data TEXT NOT NULL
+  data TEXT NOT NULL,
+  checkout_key TEXT
 );
 CREATE TABLE IF NOT EXISTS coupons (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -129,7 +130,40 @@ CREATE TABLE IF NOT EXISTS razorpay_events (
   payload TEXT NOT NULL,
   received_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS orders_outlet_created ON orders(outlet_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS orders_phone_created ON orders(phone, created_at DESC);
+CREATE INDEX IF NOT EXISTS orders_outlet_status ON orders(outlet_id, status);
+CREATE INDEX IF NOT EXISTS attendance_worker_open ON attendance(worker_id, clock_out);
+CREATE INDEX IF NOT EXISTS workers_outlet ON workers(outlet_id);
+CREATE INDEX IF NOT EXISTS audit_at ON audit(at DESC);
 `;
+
+/**
+ * Additive migrations that must run after CREATE TABLE IF NOT EXISTS.
+ * Never put column-dependent indexes in SCHEMA alone — existing prod DBs skip CREATE TABLE
+ * and would fail the index before ALTER TABLE can add the column.
+ */
+const ADDITIVE_MIGRATIONS = [
+  "ALTER TABLE customers ADD COLUMN username TEXT",
+  "ALTER TABLE customers ADD COLUMN wa_marketing_consent INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE customers ADD COLUMN wa_marketing_consent_at INTEGER",
+  "ALTER TABLE customers ADD COLUMN wa_marketing_consent_source TEXT",
+  "ALTER TABLE customers ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE customers ADD COLUMN locked_until INTEGER",
+  "ALTER TABLE customers ADD COLUMN credential_version INTEGER NOT NULL DEFAULT 1",
+  "ALTER TABLE staff ADD COLUMN active INTEGER NOT NULL DEFAULT 1",
+  "ALTER TABLE staff ADD COLUMN credential_version INTEGER NOT NULL DEFAULT 1",
+  "ALTER TABLE orders ADD COLUMN checkout_key TEXT",
+  "CREATE UNIQUE INDEX IF NOT EXISTS customers_username_ci ON customers(lower(username)) WHERE username IS NOT NULL AND username <> ''",
+  "CREATE UNIQUE INDEX IF NOT EXISTS customers_email_ci ON customers(lower(email)) WHERE email IS NOT NULL AND email <> ''",
+  "CREATE INDEX IF NOT EXISTS orders_outlet_created ON orders(outlet_id, created_at DESC)",
+  "CREATE INDEX IF NOT EXISTS orders_phone_created ON orders(phone, created_at DESC)",
+  "CREATE INDEX IF NOT EXISTS orders_outlet_status ON orders(outlet_id, status)",
+  "CREATE UNIQUE INDEX IF NOT EXISTS orders_checkout_key ON orders(checkout_key) WHERE checkout_key IS NOT NULL",
+  "CREATE INDEX IF NOT EXISTS attendance_worker_open ON attendance(worker_id, clock_out)",
+  "CREATE INDEX IF NOT EXISTS workers_outlet ON workers(outlet_id)",
+  "CREATE INDEX IF NOT EXISTS audit_at ON audit(at DESC)",
+];
 
 export async function getClient() {
   if (client) return client;
@@ -138,28 +172,23 @@ export async function getClient() {
       mkdirSync(dataDir(), { recursive: true });
       const url = `file:${dbFile().replace(/\\/g, "/")}`;
       const db = createClient({ url });
+      // Base schema: tolerate no-ops / already-exists. Do not abort boot on a single stmt.
       for (const stmt of SCHEMA.split(";").map((s) => s.trim()).filter(Boolean)) {
-        await db.execute(stmt);
+        try {
+          await db.execute(stmt);
+        } catch (error) {
+          const msg = String((error as Error)?.message || error);
+          // Unexpected base-schema failures should still surface for brand-new installs.
+          if (!/already exists|duplicate column|no such column/i.test(msg)) {
+            throw error;
+          }
+        }
       }
-      try {
-        await db.execute("ALTER TABLE customers ADD COLUMN username TEXT");
-      } catch {
-        /* already present */
-      }
-      for (const alter of [
-        "ALTER TABLE customers ADD COLUMN wa_marketing_consent INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE customers ADD COLUMN wa_marketing_consent_at INTEGER",
-        "ALTER TABLE customers ADD COLUMN wa_marketing_consent_source TEXT",
-        "ALTER TABLE customers ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE customers ADD COLUMN locked_until INTEGER",
-        "ALTER TABLE customers ADD COLUMN credential_version INTEGER NOT NULL DEFAULT 1",
-        "CREATE UNIQUE INDEX IF NOT EXISTS customers_username_ci ON customers(lower(username)) WHERE username IS NOT NULL AND username <> ''",
-        "CREATE UNIQUE INDEX IF NOT EXISTS customers_email_ci ON customers(lower(email)) WHERE email IS NOT NULL AND email <> ''",
-      ]) {
+      for (const alter of ADDITIVE_MIGRATIONS) {
         try {
           await db.execute(alter);
         } catch {
-          /* already present, or existing rows still need a manual cleanup before the unique index can build */
+          /* already present, or unique index waiting on cleanup */
         }
       }
       client = db;
@@ -167,6 +196,21 @@ export async function getClient() {
     })();
   }
   return boot;
+}
+
+/** Test-only: drop the singleton so the next exec() opens GRIZZLY_DATA_DIR fresh. */
+export function resetDbClientForTests() {
+  if (!process.env["GRIZZLY_DATA_DIR"]?.trim()) {
+    throw new Error("resetDbClientForTests requires GRIZZLY_DATA_DIR");
+  }
+  try {
+    client?.close();
+  } catch {
+    /* already closed */
+  }
+  client = null;
+  boot = null;
+  writes = Promise.resolve();
 }
 
 export async function exec(sql: string, args: InValue[] = []) {

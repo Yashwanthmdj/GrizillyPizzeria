@@ -2,6 +2,7 @@ import { uid } from "@/lib/id";
 import { TAX_RATE, billOptions, cartSubtotal, computeBill, repriceLines, unitPrice, validateCoupon } from "@/services/pricing";
 import { canTransition } from "@/services/orders";
 import { canOrder } from "@/services/outlet-status";
+import { countsTowardKitchen } from "@/services/payment-status";
 import { evaluateScan } from "@/services/scan";
 import { findBySlug } from "@/services/slug";
 import {
@@ -35,13 +36,13 @@ import type {
 } from "@/services/types";
 import { exec, parseJson, serialize } from "./db";
 import { rupeesToPaise } from "./razorpay";
+import { assertCustomerPassword, hashPassword, verifyPassword } from "./passwords";
 import {
-  assertCustomerPassword,
-  assertStaffPassword,
-  hashPassword,
-  staffSecretFingerprint,
-  verifyPassword,
-} from "./passwords";
+  ensureStaffSecurityMigration,
+  kitchenOutletPatchAllowed,
+  provisionStaffAccountsFromEnv,
+  rotateStaffPasswordFromEnv as rotateStaffPasswordFromEnvImpl,
+} from "./staff-security";
 import {
   emailIssue,
   normalizeEmail,
@@ -52,6 +53,7 @@ import {
 } from "@/lib/customer-auth";
 import { enqueueOrderConfirmationSafe } from "./whatsapp-outbox";
 import type { AuthSession } from "./session";
+import { getSyncVersion, publishSync } from "./sync-bus";
 
 const FAIL_LIMIT = 5;
 const LOCK_MS = 15 * 60_000;
@@ -63,10 +65,6 @@ function rateOk(key: string, limit = 10, windowMs = 10 * 60_000) {
   list.push(now);
   hits.set(key, list);
   return list.length <= limit;
-}
-
-function firstName(name: string) {
-  return name.trim().split(/\s+/)[0] || "Someone";
 }
 
 function rec(row: object) {
@@ -127,8 +125,8 @@ export async function ensureSeed() {
       await setMeta("seeded", "4");
     }
     const catalog = await meta("catalog");
-    if (catalog !== "board-v8-desc-extras-only-2026") {
-      await exec("DELETE FROM menu_items");
+    if (catalog !== "board-v9-webp-optimized-2026") {
+      // Upsert seeded board items only — never DELETE (preserves owner-added menu rows).
       for (const m of MENU) {
         await exec("INSERT OR REPLACE INTO menu_items (id, data) VALUES (?, ?)", [
           m.id,
@@ -137,13 +135,14 @@ export async function ensureSeed() {
       }
       await exec("INSERT OR REPLACE INTO settings (id, data) VALUES ('shop', ?)", [JSON.stringify(DEFAULT_SETTINGS)]);
       await exec("INSERT OR REPLACE INTO loyalty (id, data) VALUES ('shop', ?)", [JSON.stringify(DEFAULT_LOYALTY)]);
-      await setMeta("catalog", "board-v8-desc-extras-only-2026");
+      await setMeta("catalog", "board-v9-webp-optimized-2026");
     }
     await fillBlankZomatoLink();
     await applyGstWithoutPackaging();
     await applyShopContacts();
     await ensureSingleDefaultOutlet();
-    await syncStaffPasswords();
+    await ensureStaffSecurityMigration();
+    await provisionStaffAccountsFromEnv();
   });
 }
 
@@ -170,51 +169,6 @@ async function ensureSingleDefaultOutlet() {
   await setMeta("outlets_layout", "single-default-v1");
 }
 
-function staffSecrets() {
-  return [
-    {
-      username: (env("GRIZZLY_OWNER_USER") ?? "owner").toLowerCase(),
-      name: "Owner",
-      role: "owner" as const,
-      outletId: undefined as string | undefined,
-      password: env("GRIZZLY_OWNER_PASSWORD") ?? "Grizzly#Owner26",
-    },
-    {
-      username: (env("GRIZZLY_KITCHEN1_USER") ?? "kitchen.outlet1").toLowerCase(),
-      name: "Outlet 1 Kitchen",
-      role: "kitchen" as const,
-      outletId: "o1",
-      password: env("GRIZZLY_KITCHEN1_PASSWORD") ?? "Grizzly#Kitchen1",
-    },
-  ];
-}
-
-async function syncStaffPasswords() {
-  const secrets = staffSecrets();
-  const fp = staffSecretFingerprint(secrets.map((s) => `${s.username}:${s.password}:${s.role}:${s.outletId ?? ""}`));
-  if ((await meta("staff_fp")) === fp) return;
-  for (const row of secrets) {
-    // Customer signup also hits ensureSeed; keep staff sync from blocking shoppers.
-    if (row.password.length < 10) {
-      console.error("[staff] password env value is too short after dotenv parse; quote values that contain #");
-      continue;
-    }
-    assertStaffPassword(row.password);
-    const hash = await hashPassword(row.password);
-    await exec(
-      `INSERT INTO staff (username, name, role, outlet_id, password_hash, failed_attempts, locked_until)
-       VALUES (?, ?, ?, ?, ?, 0, NULL)
-       ON CONFLICT(username) DO UPDATE SET
-         name = excluded.name,
-         role = excluded.role,
-         outlet_id = excluded.outlet_id,
-         password_hash = excluded.password_hash`,
-      [row.username, row.name, row.role, row.outletId ?? null, hash],
-    );
-  }
-  await setMeta("staff_fp", fp);
-}
-
 async function loadOutlets(): Promise<Outlet[]> {
   const rs = await exec("SELECT data FROM outlets");
   return rs.rows.map((r) => parseJson<Outlet>(s(r, "data"), OUTLETS[0]!));
@@ -230,6 +184,73 @@ async function loadMenu(): Promise<MenuItem[]> {
 async function loadOrders(): Promise<Order[]> {
   const rs = await exec("SELECT data FROM orders ORDER BY created_at DESC");
   return rs.rows.map((r) => parseJson<Order>(s(r, "data"), null as unknown as Order)).filter(Boolean);
+}
+
+async function loadOrdersForPhone(phone: string): Promise<Order[]> {
+  const rs = await exec("SELECT data FROM orders WHERE phone = ? ORDER BY created_at DESC", [phone]);
+  return rs.rows.map((r) => parseJson<Order>(s(r, "data"), null as unknown as Order)).filter(Boolean);
+}
+
+/** Kitchen board: open tickets + recently closed (48h) — SQL-scoped when outlet known. */
+async function loadKitchenOrders(outletId: string | undefined): Promise<Order[]> {
+  const horizon = Date.now() - 48 * 3600_000;
+  if (!outletId) {
+    const all = await loadOrders();
+    return kitchenRelevantOrders(all, undefined);
+  }
+  const rs = await exec(
+    `SELECT data FROM orders
+     WHERE outlet_id = ?
+       AND (status NOT IN ('Collected', 'Rejected') OR created_at >= ?)
+     ORDER BY created_at DESC`,
+    [outletId, horizon],
+  );
+  return rs.rows.map((r) => parseJson<Order>(s(r, "data"), null as unknown as Order)).filter(Boolean);
+}
+
+/** Open cook-queue tickets for one outlet (wait ETA) — avoids full history read. */
+async function loadCookingOrdersForOutlet(outletId: string): Promise<Order[]> {
+  const rs = await exec(
+    `SELECT data FROM orders
+     WHERE outlet_id = ?
+       AND status IN ('Placed', 'Accepted', 'Preparing')
+     ORDER BY created_at ASC`,
+    [outletId],
+  );
+  return rs.rows
+    .map((r) => parseJson<Order>(s(r, "data"), null as unknown as Order))
+    .filter((o): o is Order => !!o?.id);
+}
+
+/** Kitchen board: open tickets + recently closed (48h). */
+function kitchenRelevantOrders(orders: Order[], outletId: string | undefined) {
+  const horizon = Date.now() - 48 * 3600_000;
+  return orders.filter((o) => {
+    if (outletId && o.outletId !== outletId) return false;
+    if (o.status === "Collected" || o.status === "Rejected") return o.createdAt >= horizon;
+    return true;
+  });
+}
+
+/** Strip accidental data-URLs so snapshots stay tiny even before migration finishes. */
+function slimMenuItem(item: MenuItem): MenuItem {
+  if (!item.image || item.image.length <= 500) return item;
+  if (/^data:image\//i.test(item.image)) {
+    return { ...item, image: "" };
+  }
+  return item;
+}
+
+function slimOrder(order: Order): Order {
+  let changed = false;
+  const lines = order.lines.map((line) => {
+    if (line.image && (line.image.length > 500 || /^data:image\//i.test(line.image))) {
+      changed = true;
+      return { ...line, image: "" };
+    }
+    return line;
+  });
+  return changed ? { ...order, lines } : order;
 }
 
 export async function getOrderById(id: string) {
@@ -374,13 +395,8 @@ async function loadLoyalty(): Promise<LoyaltyRule> {
   return parseJson(rs.rows[0] ? s(rs.rows[0], "data") : null, DEFAULT_LOYALTY);
 }
 
-async function loadCustomers(): Promise<Customer[]> {
-  const rs = await exec(
-    `SELECT phone, name, username, email, points, lifetime_points, visits, streak, last_visit, history,
-            wa_marketing_consent, wa_marketing_consent_at, wa_marketing_consent_source
-     FROM customers`,
-  );
-  return rs.rows.map((r) => ({
+function mapCustomerRow(r: object): Customer {
+  return {
     phone: s(r, "phone"),
     name: s(r, "name"),
     username: maybeS(r, "username"),
@@ -394,11 +410,31 @@ async function loadCustomers(): Promise<Customer[]> {
     waMarketingConsent: n(r, "wa_marketing_consent") === 1,
     waMarketingConsentAt: maybeN(r, "wa_marketing_consent_at"),
     waMarketingConsentSource: maybeS(r, "wa_marketing_consent_source") ?? undefined,
-  }));
+  };
+}
+
+async function loadCustomers(): Promise<Customer[]> {
+  const rs = await exec(
+    `SELECT phone, name, username, email, points, lifetime_points, visits, streak, last_visit, history,
+            wa_marketing_consent, wa_marketing_consent_at, wa_marketing_consent_source
+     FROM customers`,
+  );
+  return rs.rows.map((r) => mapCustomerRow(r));
+}
+
+async function loadCustomerByPhone(phone: string): Promise<Customer | null> {
+  const rs = await exec(
+    `SELECT phone, name, username, email, points, lifetime_points, visits, streak, last_visit, history,
+            wa_marketing_consent, wa_marketing_consent_at, wa_marketing_consent_source
+     FROM customers WHERE phone = ?`,
+    [phone],
+  );
+  const row = rs.rows[0];
+  return row ? mapCustomerRow(row) : null;
 }
 
 async function loadStaffPublic(): Promise<Staff[]> {
-  const rs = await exec("SELECT username, name, role, outlet_id FROM staff");
+  const rs = await exec("SELECT username, name, role, outlet_id, active FROM staff WHERE active = 1");
   return rs.rows.map((r) => ({
     username: s(r, "username"),
     name: s(r, "name"),
@@ -473,26 +509,15 @@ function withWait(outlets: Outlet[], orders: Order[]) {
   });
 }
 
-function publicOrder(o: Order): Order {
-  const { razorpayOrderId: _razorpayOrderId, razorpayPaymentId: _razorpayPaymentId, ...rest } = o;
-  return {
-    ...rest,
-    phone: "",
-    customerName: firstName(o.customerName),
-    qrToken: undefined,
-    notes: undefined,
-  };
-}
-
-async function attachShopper(
-  db: DB,
-  customer: AuthSession | null,
-  orders: Order[],
-): Promise<DB> {
+async function attachShopper(db: DB, customer: AuthSession | null): Promise<DB> {
   if (!customer?.phone) return db;
   if (db.customers.some((c) => c.phone === customer.phone)) return db;
-  const me = (await loadCustomers()).filter((c) => c.phone === customer.phone);
-  const mine = orders.filter((o) => o.phone === customer.phone);
+  const [meRow, mineRaw] = await Promise.all([
+    loadCustomerByPhone(customer.phone),
+    loadOrdersForPhone(customer.phone),
+  ]);
+  const me = meRow ? [meRow] : [];
+  const mine = mineRaw.map(slimOrder);
   const seen = new Set(db.orders.map((o) => o.id));
   return {
     ...db,
@@ -508,29 +533,30 @@ export async function snapshot(ident: {
   await ensureSeed();
   const staff = ident.staff?.kind === "staff" ? ident.staff : null;
   const customer = ident.customer?.kind === "customer" ? ident.customer : null;
-  const [outlets, menu, orders, coupons, settings, loyalty, workers, attendance] = await Promise.all([
-    loadOutlets(),
-    loadMenu(),
-    loadOrders(),
-    loadCoupons(),
-    loadSettings(),
-    loadLoyalty(),
-    loadWorkers(),
-    loadAttendance(),
-  ]);
   const nextNumber = Number((await meta("nextNumber")) ?? 101);
-  const waited = withWait(outlets, orders);
 
   if (staff?.role === "owner") {
-    const [customers, staffRows, audit, messages] = await Promise.all([
-      loadCustomers(),
-      loadStaffPublic(),
-      loadAudit(),
-      loadMessages(),
-    ]);
+    // Full slim history keeps admin filters/analytics/search working without multi‑MB blobs.
+    const [outlets, menuRaw, ordersRaw, coupons, settings, loyalty, workers, attendance, customers, staffRows, audit, messages] =
+      await Promise.all([
+        loadOutlets(),
+        loadMenu(),
+        loadOrders(),
+        loadCoupons(),
+        loadSettings(),
+        loadLoyalty(),
+        loadWorkers(),
+        loadAttendance(),
+        loadCustomers(),
+        loadStaffPublic(),
+        loadAudit(),
+        loadMessages(),
+      ]);
+    const menu = menuRaw.map(slimMenuItem);
+    const orders = ordersRaw.map(slimOrder);
     return {
       version: 3,
-      outlets: waited,
+      outlets: withWait(outlets, orders),
       menu,
       orders,
       customers,
@@ -543,15 +569,27 @@ export async function snapshot(ident: {
       workers,
       attendance,
       nextNumber,
+      syncVersion: getSyncVersion(),
     };
   }
 
   if (staff) {
     const outletId = staff.outletId;
-    const scoped = orders.filter((o) => !outletId || o.outletId === outletId);
+    const [outlets, menuRaw, scopedRaw, coupons, settings, loyalty, workers, attendance] = await Promise.all([
+      loadOutlets(),
+      loadMenu(),
+      loadKitchenOrders(outletId),
+      loadCoupons(),
+      loadSettings(),
+      loadLoyalty(),
+      loadWorkers(),
+      loadAttendance(),
+    ]);
+    const menu = menuRaw.map(slimMenuItem);
+    const scoped = scopedRaw.map(slimOrder);
     const kitchen: DB = {
       version: 3,
-      outlets: waited,
+      outlets: withWait(outlets, scoped),
       menu,
       orders: scoped,
       customers: [],
@@ -564,26 +602,33 @@ export async function snapshot(ident: {
       workers: workers.filter((w) => !outletId || w.outletId === outletId),
       attendance: attendance.filter((a) => !outletId || a.outletId === outletId),
       nextNumber,
+      syncVersion: getSyncVersion(),
     };
-    return attachShopper(kitchen, customer, orders);
+    return attachShopper(kitchen, customer);
   }
 
-  const mine = customer?.phone ? orders.filter((o) => o.phone === customer.phone) : [];
-  const mineIds = new Set(mine.map((o) => o.id));
-  const feed = orders
-    .filter(
-      (o) =>
-        !mineIds.has(o.id) &&
-        Date.now() - o.createdAt < 4 * 3600_000 &&
-        !(o.payment === "online" && !o.paid),
-    )
-    .slice(0, 20);
-  const me = customer?.phone ? (await loadCustomers()).filter((c) => c.phone === customer.phone) : [];
+  const [outlets, menuRaw, coupons, settings, loyalty, mineRaw, meRow] = await Promise.all([
+    loadOutlets(),
+    loadMenu(),
+    loadCoupons(),
+    loadSettings(),
+    loadLoyalty(),
+    customer?.phone ? loadOrdersForPhone(customer.phone) : Promise.resolve([] as Order[]),
+    customer?.phone ? loadCustomerByPhone(customer.phone) : Promise.resolve(null),
+  ]);
+  const menu = menuRaw.map(slimMenuItem);
+  const mine = mineRaw.map(slimOrder);
+  // Wait ETA only needs open cook tickets — not the customer's full history.
+  const cookByOutlet = await Promise.all(
+    outlets.map(async (o) => [o.id, await loadCookingOrdersForOutlet(o.id)] as const),
+  );
+  const cookFlat = cookByOutlet.flatMap(([, list]) => list);
+  const me = meRow ? [meRow] : [];
   return {
     version: 3,
-    outlets: waited,
+    outlets: withWait(outlets, cookFlat),
     menu,
-    orders: [...mine, ...feed.map(publicOrder)],
+    orders: mine,
     customers: me,
     coupons,
     settings,
@@ -594,36 +639,93 @@ export async function snapshot(ident: {
     workers: [],
     attendance: [],
     nextNumber,
+    syncVersion: getSyncVersion(),
   };
 }
 
-export async function staffLogin(username: string, password: string): Promise<Staff> {
+export type StaffAuthResult = Staff & { credentialVersion: number };
+
+export async function staffLogin(username: string, password: string): Promise<StaffAuthResult> {
   await ensureSeed();
   const u = username.trim().toLowerCase();
   if (!rateOk(`staff:${u}`)) throw new Error("Too many attempts. Wait a few minutes.");
   const rs = await exec(
-    "SELECT username, name, role, outlet_id, password_hash, failed_attempts, locked_until FROM staff WHERE username = ?",
+    "SELECT username, name, role, outlet_id, password_hash, failed_attempts, locked_until, active, credential_version FROM staff WHERE username = ?",
     [u],
   );
   const row = rs.rows[0];
-  if (!row) throw new Error("Wrong username or password.");
-  const locked = maybeN(row, "locked_until") ?? 0;
+  // Generic error — do not reveal whether the username exists, is inactive, or the password is wrong.
+  const deny = () => {
+    throw new Error("Wrong username or password.");
+  };
+  if (!row) {
+    await verifyPassword(password, await dummyPasswordHash());
+    deny();
+  }
+  const locked = maybeN(row!, "locked_until") ?? 0;
   if (locked > Date.now()) throw new Error("This account is locked. Try again later.");
-  const ok = await verifyPassword(password, s(row, "password_hash"));
+  const active = n(row!, "active");
+  // Treat missing column / pre-migration rows as active (DEFAULT 1).
+  if (active === 0) {
+    await verifyPassword(password, await dummyPasswordHash());
+    deny();
+  }
+  const ok = await verifyPassword(password, s(row!, "password_hash"));
   if (!ok) {
-    const fails = n(row, "failed_attempts") + 1;
+    const fails = n(row!, "failed_attempts") + 1;
     const lock = fails >= FAIL_LIMIT ? Date.now() + LOCK_MS : null;
     await exec("UPDATE staff SET failed_attempts = ?, locked_until = ? WHERE username = ?", [fails, lock, u]);
-    throw new Error("Wrong username or password.");
+    deny();
+  }
+  const role = s(row!, "role") as Staff["role"];
+  const outletId = maybeS(row!, "outlet_id");
+  if (role === "kitchen") {
+    if (!outletId) deny();
+    const outlets = await loadOutlets();
+    if (!outlets.some((o) => o.id === outletId)) deny();
   }
   await exec("UPDATE staff SET failed_attempts = 0, locked_until = NULL WHERE username = ?", [u]);
-  await stamp(s(row, "name"), "auth.staff", "Signed in");
+  await stamp(s(row!, "name"), "auth.staff", "Signed in");
   return {
-    username: s(row, "username"),
-    name: s(row, "name"),
-    role: s(row, "role") as Staff["role"],
-    outletId: maybeS(row, "outlet_id"),
+    username: s(row!, "username"),
+    name: s(row!, "name"),
+    role,
+    outletId,
+    credentialVersion: n(row!, "credential_version") || 1,
   };
+}
+
+/** Validate a staff session on every protected request. */
+export async function activeStaff(session: AuthSession | null): Promise<AuthSession | null> {
+  if (session?.kind !== "staff" || !session.username) return null;
+  const rs = await exec(
+    "SELECT username, name, role, outlet_id, active, credential_version FROM staff WHERE username = ?",
+    [session.username],
+  );
+  const row = rs.rows[0];
+  if (!row) return null;
+  if (n(row, "active") === 0) return null;
+  const version = n(row, "credential_version") || 1;
+  if ((session.credentialVersion ?? 1) !== version) return null;
+  const role = s(row, "role") as Staff["role"];
+  const outletId = maybeS(row, "outlet_id");
+  if (role === "kitchen") {
+    if (!outletId) return null;
+    const outlets = await loadOutlets();
+    if (!outlets.some((o) => o.id === outletId)) return null;
+  }
+  return {
+    kind: "staff",
+    username: s(row, "username"),
+    role,
+    staffName: s(row, "name"),
+    credentialVersion: version,
+    ...(outletId ? { outletId } : {}),
+  };
+}
+
+export async function rotateStaffPasswordFromEnv(auth: AuthSession | null, username: string) {
+  return rotateStaffPasswordFromEnvImpl(auth, username);
 }
 
 const CUSTOMER_AUTH_COLS =
@@ -822,11 +924,36 @@ export async function changeCustomerPassword(
 
 export async function saveOrder(order: Order) {
   await exec(
-    `INSERT INTO orders (id, number, outlet_id, phone, status, created_at, data)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET status = excluded.status, data = excluded.data`,
-    [order.id, order.number, order.outletId, order.phone, order.status, order.createdAt, JSON.stringify(order)],
+    `INSERT INTO orders (id, number, outlet_id, phone, status, created_at, data, checkout_key)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       status = excluded.status,
+       data = excluded.data,
+       checkout_key = COALESCE(excluded.checkout_key, orders.checkout_key)`,
+    [
+      order.id,
+      order.number,
+      order.outletId,
+      order.phone,
+      order.status,
+      order.createdAt,
+      JSON.stringify(order),
+      order.checkoutKey ?? null,
+    ],
   );
+  publishSync({ kind: "order", order: slimOrder(order) });
+}
+
+function assertCheckoutKey(key: string) {
+  if (!/^[A-Za-z0-9_-]{8,80}$/.test(key)) {
+    throw new Error("Checkout session is invalid. Refresh and try again.");
+  }
+}
+
+async function orderByCheckoutKey(key: string): Promise<Order | null> {
+  const rs = await exec("SELECT data FROM orders WHERE checkout_key = ? LIMIT 1", [key]);
+  const raw = rs.rows[0] ? s(rs.rows[0], "data") : null;
+  return raw ? parseJson<Order>(raw, null as unknown as Order) : null;
 }
 
 type PlaceInput = {
@@ -840,6 +967,11 @@ type PlaceInput = {
   outletId: string | null;
   redeemStepId: string | null;
   couponCode: string | null;
+  /**
+   * Per-attempt client key. Retries / concurrent submits with the same key return
+   * the existing order. A new key (or omitted) creates a separate legitimate order.
+   */
+  checkoutKey?: string;
 };
 
 /** Coupon, points and WhatsApp run once. A later call only applies payment fields. */
@@ -861,8 +993,7 @@ export async function grantOrderBenefits(order: Order, extra?: Partial<Order>) {
     }
   }
   if (order.pointsUsed > 0) {
-    const customers = await loadCustomers();
-    const customer = customers.find((c) => c.phone === order.phone);
+    const customer = await loadCustomerByPhone(order.phone);
     if (customer) {
       const deduct = Math.min(customer.points, order.pointsUsed);
       if (deduct > 0) {
@@ -894,30 +1025,33 @@ export async function placeOrder(auth: AuthSession | null, input: PlaceInput) {
   if (input.payment === "online" && !input.awaitPayment) {
     throw new Error("Online orders are confirmed only after Razorpay verifies the payment.");
   }
-  return serialize(() => placeOrderUnlocked(auth, input));
-}
-
-/** Caller must already hold the write lock. Online orders skip benefits until payment is captured. */
-export async function placeOrderUnlocked(auth: AuthSession | null, input: PlaceInput) {
   const phone = auth?.kind === "customer" ? auth.phone : undefined;
   if (!phone) throw new Error("Sign in to place an order.");
   if (!input.outletId || !input.cart.length) throw new Error("Missing outlet or cart.");
   if (input.payment === "online" && !input.awaitPayment) {
     throw new Error("Online orders are confirmed only after Razorpay verifies the payment.");
   }
-  const [outlets, orders, menu, coupons, settings, loyalty, customers] = await Promise.all([
+
+  // Heavy catalog reads happen outside the write lock to cut contention under concurrency.
+  const [outlets, menu, coupons, settings, loyalty, customer] = await Promise.all([
     loadOutlets(),
-    loadOrders(),
     loadMenu(),
     loadCoupons(),
     loadSettings(),
     loadLoyalty(),
-    loadCustomers(),
+    loadCustomerByPhone(phone),
   ]);
-  const outlet = outlets.find((o) => o.id === input.outletId);
-  if (!outlet) throw new Error("Unknown outlet.");
-  if (!canOrder(outlet)) throw new Error("This outlet isn't taking orders right now.");
-  const lines = repriceLines(input.cart, menu, outlet.id).map((line) => ({
+  const outletPreview = outlets.find((o) => o.id === input.outletId);
+  if (!outletPreview) throw new Error("Unknown outlet.");
+  if (!canOrder(outletPreview)) throw new Error("This outlet isn't taking orders right now.");
+  for (const line of input.cart) {
+    const item = menu.find((m) => m.id === line.itemId);
+    if (!item) throw new Error(`"${line.name}" is no longer on the menu.`);
+    if (item.availability[outletPreview.id] === false) {
+      throw new Error(`"${item.name}" is sold out at this outlet.`);
+    }
+  }
+  const lines = repriceLines(input.cart, menu, outletPreview.id).map((line) => ({
     ...line,
     lineId: line.lineId || uid(),
     prepMinutes: line.prepMinutes || settings.defaultPrepMinutes,
@@ -927,7 +1061,6 @@ export async function placeOrderUnlocked(auth: AuthSession | null, input: PlaceI
   if (subtotal < settings.minimumOrder) {
     throw new Error(`Minimum order is Rs ${settings.minimumOrder.toLocaleString("en-IN")}.`);
   }
-  const customer = customers.find((c) => c.phone === phone);
   let step = loyalty.steps.find((x) => x.id === input.redeemStepId) ?? null;
   if (step && (customer?.points ?? 0) < step.points) step = null;
   const coupon = input.couponCode
@@ -938,14 +1071,115 @@ export async function placeOrderUnlocked(auth: AuthSession | null, input: PlaceI
     if (!check.ok) throw new Error(check.reason);
   }
   const bill = computeBill(lines, loyalty, step, billOptions(settings, coupon));
+
+  return serialize(() =>
+    placeOrderUnlocked(auth, input, {
+      phone,
+      lines,
+      bill,
+      coupon,
+      customerName: input.name.trim() || auth?.customerName || customer?.name || "Guest",
+    }),
+  );
+}
+
+/** Caller must already hold the write lock. Online orders skip benefits until payment is captured. */
+export async function placeOrderUnlocked(
+  auth: AuthSession | null,
+  input: PlaceInput,
+  prepared?: {
+    phone: string;
+    lines: CartLine[];
+    bill: ReturnType<typeof computeBill>;
+    coupon: Coupon | null;
+    customerName: string;
+  },
+) {
+  const phone = prepared?.phone ?? (auth?.kind === "customer" ? auth.phone : undefined);
+  if (!phone) throw new Error("Sign in to place an order.");
+  if (!input.outletId || !input.cart.length) throw new Error("Missing outlet or cart.");
+  if (input.payment === "online" && !input.awaitPayment) {
+    throw new Error("Online orders are confirmed only after Razorpay verifies the payment.");
+  }
+
+  // Idempotent retry: same checkoutKey → same order (no duplicate).
+  if (input.checkoutKey) {
+    assertCheckoutKey(input.checkoutKey);
+    const existing = await orderByCheckoutKey(input.checkoutKey);
+    if (existing) {
+      if (existing.phone !== phone) {
+        throw new Error("Checkout session is invalid. Refresh and try again.");
+      }
+      return existing;
+    }
+  }
+
+  // Inside the lock: re-check live outlet/availability + allocate number + persist.
+  const [outlets, cooking, menu] = await Promise.all([
+    loadOutlets(),
+    loadCookingOrdersForOutlet(input.outletId),
+    prepared ? Promise.resolve(null) : loadMenu(),
+  ]);
+  const outlet = outlets.find((o) => o.id === input.outletId);
+  if (!outlet) throw new Error("Unknown outlet.");
+  if (!canOrder(outlet)) throw new Error("This outlet isn't taking orders right now.");
+
+  let lines = prepared?.lines;
+  let bill = prepared?.bill;
+  let coupon = prepared?.coupon ?? null;
+  if (!lines || !bill) {
+    const menuLive = menu ?? (await loadMenu());
+    for (const line of input.cart) {
+      const item = menuLive.find((m) => m.id === line.itemId);
+      if (!item) throw new Error(`"${line.name}" is no longer on the menu.`);
+      if (item.availability[outlet.id] === false) {
+        throw new Error(`"${item.name}" is sold out at this outlet.`);
+      }
+    }
+    const settings = await loadSettings();
+    const loyalty = await loadLoyalty();
+    const coupons = await loadCoupons();
+    const customer = await loadCustomerByPhone(phone);
+    lines = repriceLines(input.cart, menuLive, outlet.id).map((line) => ({
+      ...line,
+      lineId: line.lineId || uid(),
+      prepMinutes: line.prepMinutes || settings.defaultPrepMinutes,
+      lineStatus: "queued" as const,
+    }));
+    const subtotal = cartSubtotal(lines);
+    if (subtotal < settings.minimumOrder) {
+      throw new Error(`Minimum order is Rs ${settings.minimumOrder.toLocaleString("en-IN")}.`);
+    }
+    let step = loyalty.steps.find((x) => x.id === input.redeemStepId) ?? null;
+    if (step && (customer?.points ?? 0) < step.points) step = null;
+    coupon = input.couponCode
+      ? (coupons.find((c) => c.code.toLowerCase() === input.couponCode!.toLowerCase()) ?? null)
+      : null;
+    if (coupon) {
+      const check = validateCoupon(coupon, subtotal, Date.now());
+      if (!check.ok) throw new Error(check.reason);
+    }
+    bill = computeBill(lines, loyalty, step, billOptions(settings, coupon));
+  } else {
+    // Fast re-check availability without rebuilding the bill.
+    const menuLive = await loadMenu();
+    for (const line of input.cart) {
+      const item = menuLive.find((m) => m.id === line.itemId);
+      if (!item || item.availability[outlet.id] === false) {
+        throw new Error(`"${line.name}" is sold out at this outlet.`);
+      }
+    }
+  }
+
   const now = Date.now();
   const number = Number((await meta("nextNumber")) ?? 101);
-  const waitMins = waitForNewOrder(orders, outlet.id, minutesPerOrder(outlet));
+  const kitchenCooks = cooking.filter(countsTowardKitchen);
+  const waitMins = waitForNewOrder(kitchenCooks, outlet.id, minutesPerOrder(outlet));
   const order: Order = {
     id: `ord_${number}_${uid()}`,
     number,
     outletId: outlet.id,
-    customerName: input.name.trim() || auth?.customerName || customer?.name || "Guest",
+    customerName: prepared?.customerName || input.name.trim() || auth?.customerName || "Guest",
     phone,
     lines,
     ...bill,
@@ -960,8 +1194,18 @@ export async function placeOrderUnlocked(auth: AuthSession | null, input: PlaceI
     ...(coupon?.code ? { couponCode: coupon.code } : {}),
     ...(input.scheduledFor ? { scheduledFor: input.scheduledFor } : {}),
     ...(input.notes ? { notes: input.notes } : {}),
+    ...(input.checkoutKey ? { checkoutKey: input.checkoutKey } : {}),
   };
-  await saveOrder(order);
+  try {
+    await saveOrder(order);
+  } catch (error) {
+    // Concurrent retry won the unique checkout_key race — return the winner.
+    if (input.checkoutKey && /UNIQUE|constraint|checkout_key/i.test(String(error))) {
+      const winner = await orderByCheckoutKey(input.checkoutKey);
+      if (winner && winner.phone === phone) return winner;
+    }
+    throw error;
+  }
   await setMeta("nextNumber", String(number + 1));
   await stamp(
     order.customerName,
@@ -1006,8 +1250,7 @@ function syncOrderStatus(order: Order): Order {
 export async function setOrderStatus(auth: AuthSession | null, id: string, status: OrderStatus, reason?: string) {
   requireStaff(auth);
   return serialize(async () => {
-    const orders = await loadOrders();
-    const current = orders.find((o) => o.id === id);
+    const current = await getOrderById(id);
     if (!current) throw new Error("Order not found.");
     guardOutlet(auth, current.outletId);
     if (current.payment === "online" && !current.paid && status !== "Rejected") {
@@ -1052,8 +1295,7 @@ export async function setOrderStatus(auth: AuthSession | null, id: string, statu
 export async function setLineReady(auth: AuthSession | null, orderId: string, lineId: string) {
   requireStaff(auth);
   return serialize(async () => {
-    const orders = await loadOrders();
-    const current = orders.find((o) => o.id === orderId);
+    const current = await getOrderById(orderId);
     if (!current) throw new Error("Order not found.");
     guardOutlet(auth, current.outletId);
     if (current.payment === "online" && !current.paid) throw new Error("This online order is not paid yet.");
@@ -1161,8 +1403,7 @@ export async function markCounterPaymentCollected(auth: AuthSession | null, orde
 export async function confirmPickup(auth: AuthSession | null, orderId: string) {
   requireStaff(auth);
   return serialize(async () => {
-    const orders = await loadOrders();
-    const current = orders.find((o) => o.id === orderId);
+    const current = await getOrderById(orderId);
     if (!current) throw new Error("Order not found.");
     guardOutlet(auth, current.outletId);
     const next = collectReadyLines(current);
@@ -1171,8 +1412,74 @@ export async function confirmPickup(auth: AuthSession | null, orderId: string) {
   });
 }
 
+/** Re-check availability + live prices before the customer commits (no writes). */
+export async function validateCheckout(
+  auth: AuthSession | null,
+  input: {
+    cart: CartLine[];
+    outletId: string | null;
+    redeemStepId: string | null;
+    couponCode: string | null;
+  },
+) {
+  const phone = auth?.kind === "customer" ? auth.phone : undefined;
+  if (!phone) throw new Error("Sign in to place an order.");
+  if (!input.outletId || !input.cart.length) throw new Error("Missing outlet or cart.");
+  const [outlets, menu, coupons, settings, loyalty, customer] = await Promise.all([
+    loadOutlets(),
+    loadMenu(),
+    loadCoupons(),
+    loadSettings(),
+    loadLoyalty(),
+    loadCustomerByPhone(phone),
+  ]);
+  const outlet = outlets.find((o) => o.id === input.outletId);
+  if (!outlet) throw new Error("Unknown outlet.");
+  if (!canOrder(outlet)) throw new Error("This outlet isn't taking orders right now.");
+  const soldOut: string[] = [];
+  for (const line of input.cart) {
+    const item = menu.find((m) => m.id === line.itemId);
+    if (!item || item.availability[outlet.id] === false) {
+      soldOut.push(line.name);
+    }
+  }
+  if (soldOut.length) {
+    throw new Error(`Sold out: ${soldOut.join(", ")}. Remove them to continue.`);
+  }
+  const lines = repriceLines(input.cart, menu, outlet.id);
+  const subtotal = cartSubtotal(lines);
+  if (subtotal < settings.minimumOrder) {
+    throw new Error(`Minimum order is Rs ${settings.minimumOrder.toLocaleString("en-IN")}.`);
+  }
+  let step = loyalty.steps.find((x) => x.id === input.redeemStepId) ?? null;
+  if (step && (customer?.points ?? 0) < step.points) step = null;
+  const coupon = input.couponCode
+    ? (coupons.find((c) => c.code.toLowerCase() === input.couponCode!.toLowerCase()) ?? null)
+    : null;
+  if (coupon) {
+    const check = validateCoupon(coupon, subtotal, Date.now());
+    if (!check.ok) throw new Error(check.reason);
+  }
+  const bill = computeBill(lines, loyalty, step, billOptions(settings, coupon));
+  const priceChanged = lines.some((line, i) => line.unitPrice !== input.cart[i]?.unitPrice);
+  return {
+    ok: true as const,
+    outletId: outlet.id,
+    lines,
+    bill,
+    priceChanged,
+    soldOut: [] as string[],
+  };
+}
+
 export async function updateOutlet(auth: AuthSession | null, id: string, patch: Partial<Outlet>) {
   requireStaff(auth);
+  guardOutlet(auth, id);
+  if (auth.role === "kitchen") {
+    if (!kitchenOutletPatchAllowed(patch as Record<string, unknown>)) {
+      throw new Error("Kitchen can only change open/pause and wait timing for their outlet.");
+    }
+  }
   const rs = await exec("SELECT data FROM outlets WHERE id = ?", [id]);
   const current = parseJson<Outlet>(rs.rows[0] ? s(rs.rows[0], "data") : null, null as unknown as Outlet);
   if (!current) throw new Error("Outlet not found.");
@@ -1210,6 +1517,8 @@ export async function updateOutlet(auth: AuthSession | null, id: string, patch: 
   };
   await exec("INSERT OR REPLACE INTO outlets (id, data) VALUES (?, ?)", [id, JSON.stringify(stored)]);
   await stamp(auth?.staffName ?? "Staff", "outlet.update", `${id}: ${Object.keys(patch).join(", ")}`);
+  publishSync({ kind: "outlet", outlet: stored });
+  return stored;
 }
 
 /** Owner adds a new den — appears for customers, kitchen, and admin. */
@@ -1264,14 +1573,16 @@ export async function createOutlet(
 
     const menu = await loadMenu();
     for (const item of menu) {
-      const availability = { ...item.availability, [id]: true };
+      const nextItem = { ...item, availability: { ...item.availability, [id]: true } };
       await exec("INSERT OR REPLACE INTO menu_items (id, data) VALUES (?, ?)", [
         item.id,
-        JSON.stringify({ ...item, availability }),
+        JSON.stringify(nextItem),
       ]);
+      publishSync({ kind: "menu", item: slimMenuItem(nextItem) });
     }
 
     await stamp(auth?.staffName ?? "Owner", "outlet.create", `${id} ${short}`);
+    publishSync({ kind: "outlet", outlet });
     return outlet;
   });
 }
@@ -1284,44 +1595,84 @@ function formatHour(h: number) {
 }
 
 export async function upsertMenuItem(auth: AuthSession | null, item: MenuItem) {
-  requireStaff(auth);
+  requireOwner(auth);
+  let image = item.image?.trim() ?? "";
+  if (/^data:image\//i.test(image)) {
+    const { persistDataImageUrl } = await import("./menu-image-store");
+    image = await persistDataImageUrl(image, { prefix: `menu-${item.id.replace(/[^a-zA-Z0-9_-]/g, "")}` });
+  }
+  if (image && (image.length > 500 || /^data:/i.test(image))) {
+    throw new Error("Use a normal photo file — embedded images are not allowed.");
+  }
   const next: MenuItem = {
     ...item,
+    image,
     veg: true,
     prepMinutes: Math.max(1, Math.round(item.prepMinutes || 8)),
   };
   await exec("INSERT OR REPLACE INTO menu_items (id, data) VALUES (?, ?)", [next.id, JSON.stringify(next)]);
-  await stamp(auth?.staffName ?? "Staff", "menu.save", next.name);
+  await stamp(auth?.staffName ?? "Owner", "menu.save", next.name);
+  const slim = slimMenuItem(next);
+  publishSync({ kind: "menu", item: slim });
+  return slim;
+}
+
+/** Kitchen: toggle availability for their assigned outlet only. */
+export async function setMenuAvailability(
+  auth: AuthSession | null,
+  itemId: string,
+  outletId: string,
+  available: boolean,
+) {
+  requireStaff(auth);
+  guardOutlet(auth, outletId);
+  const rs = await exec("SELECT data FROM menu_items WHERE id = ?", [itemId]);
+  const item = parseJson<MenuItem>(rs.rows[0] ? s(rs.rows[0], "data") : null, null as unknown as MenuItem);
+  if (!item) throw new Error("Item not found.");
+  const next: MenuItem = {
+    ...item,
+    availability: { ...item.availability, [outletId]: available },
+  };
+  await exec("INSERT OR REPLACE INTO menu_items (id, data) VALUES (?, ?)", [next.id, JSON.stringify(next)]);
+  await stamp(auth?.staffName ?? "Staff", "menu.availability", `${next.name} @ ${outletId}: ${available}`);
+  const slim = slimMenuItem(next);
+  publishSync({ kind: "menu", item: slim });
+  return slim;
 }
 
 export async function deleteMenuItem(auth: AuthSession | null, id: string) {
   requireOwner(auth);
   await exec("DELETE FROM menu_items WHERE id = ?", [id]);
   await stamp(auth?.staffName ?? "Owner", "menu.delete", id);
+  publishSync({ kind: "menu.delete", id });
 }
 
 export async function updateLoyalty(auth: AuthSession | null, rule: LoyaltyRule) {
   requireOwner(auth);
   await exec("INSERT OR REPLACE INTO loyalty (id, data) VALUES ('shop', ?)", [JSON.stringify(rule)]);
   await stamp(auth?.staffName ?? "Owner", "loyalty.update", `${rule.pointsPerHundred} pts / Rs 100`);
+  publishSync({ kind: "loyalty", loyalty: rule });
 }
 
 export async function saveCoupon(auth: AuthSession | null, coupon: Coupon) {
   requireOwner(auth);
   await exec("INSERT OR REPLACE INTO coupons (id, data) VALUES (?, ?)", [coupon.id, JSON.stringify(coupon)]);
   await stamp(auth?.staffName ?? "Owner", "coupon.save", coupon.code);
+  publishSync({ kind: "coupon", coupon });
 }
 
 export async function deleteCoupon(auth: AuthSession | null, id: string) {
   requireOwner(auth);
   await exec("DELETE FROM coupons WHERE id = ?", [id]);
   await stamp(auth?.staffName ?? "Owner", "coupon.delete", id);
+  publishSync({ kind: "coupon.delete", id });
 }
 
 export async function updateSettings(auth: AuthSession | null, settings: ShopSettings) {
   requireOwner(auth);
   await exec("INSERT OR REPLACE INTO settings (id, data) VALUES ('shop', ?)", [JSON.stringify(settings)]);
   await stamp(auth?.staffName ?? "Owner", "settings.update", `tax ${settings.taxPercent}%`);
+  publishSync({ kind: "settings", settings });
 }
 
 export async function adjustPoints(auth: AuthSession | null, phone: string, delta: number, reason: string) {
@@ -1421,15 +1772,27 @@ export async function addWorker(
     worker.role,
   ]);
   await stamp(auth?.staffName ?? "Staff", "worker.add", worker.name);
+  publishSync({ kind: "worker", worker });
   return worker;
 }
 
 export async function setWorkerActive(auth: AuthSession | null, id: string, active: boolean) {
   requireStaff(auth);
-  const rs = await exec("SELECT outlet_id FROM workers WHERE id = ?", [id]);
+  const rs = await exec("SELECT id, outlet_id, name, phone, role, active FROM workers WHERE id = ?", [id]);
   if (!rs.rows[0]) throw new Error("Worker not found.");
-  guardOutlet(auth, s(rs.rows[0], "outlet_id"));
+  const row = rs.rows[0];
+  guardOutlet(auth, s(row, "outlet_id"));
   await exec("UPDATE workers SET active = ? WHERE id = ?", [active ? 1 : 0, id]);
+  const worker: KitchenWorker = {
+    id: s(row, "id"),
+    outletId: s(row, "outlet_id"),
+    name: s(row, "name"),
+    phone: maybeS(row, "phone") || undefined,
+    role: s(row, "role") as KitchenWorker["role"],
+    active,
+  };
+  publishSync({ kind: "worker", worker });
+  return worker;
 }
 
 export async function clockWorker(auth: AuthSession | null, workerId: string, action: "in" | "out") {
@@ -1458,21 +1821,32 @@ export async function clockWorker(auth: AuthSession | null, workerId: string, ac
       [rec.id, rec.workerId, rec.outletId, rec.workerName, rec.clockIn],
     );
     await stamp(auth?.staffName ?? "Staff", "attendance.in", rec.workerName);
+    publishSync({ kind: "attendance", record: rec });
     return rec;
   }
   const open = await exec(
-    "SELECT id FROM attendance WHERE worker_id = ? AND clock_out IS NULL ORDER BY clock_in DESC LIMIT 1",
+    "SELECT id, clock_in FROM attendance WHERE worker_id = ? AND clock_out IS NULL ORDER BY clock_in DESC LIMIT 1",
     [workerId],
   );
   const id = open.rows[0] ? s(open.rows[0], "id") : "";
   if (!id) throw new Error("Not clocked in.");
   await exec("UPDATE attendance SET clock_out = ? WHERE id = ?", [now, id]);
   await stamp(auth?.staffName ?? "Staff", "attendance.out", s(row, "name"));
-  return { id: String(id), clockOut: now };
+  const record: AttendanceRecord = {
+    id: String(id),
+    workerId,
+    outletId: s(row, "outlet_id"),
+    workerName: s(row, "name"),
+    clockIn: open.rows[0] ? n(open.rows[0], "clock_in") : now,
+    clockOut: now,
+  };
+  publishSync({ kind: "attendance", record });
+  return record;
 }
 
 export async function setItemPrep(auth: AuthSession | null, itemId: string, prepMinutes: number) {
   requireStaff(auth);
+  // Prep timing is global per item; kitchen may adjust for their board.
   const minutes = Math.max(1, Math.min(120, Math.round(prepMinutes)));
   const rs = await exec("SELECT data FROM menu_items WHERE id = ?", [itemId]);
   const item = parseJson<MenuItem>(rs.rows[0] ? s(rs.rows[0], "data") : null, null as unknown as MenuItem);
@@ -1480,7 +1854,9 @@ export async function setItemPrep(auth: AuthSession | null, itemId: string, prep
   item.prepMinutes = minutes;
   await exec("INSERT OR REPLACE INTO menu_items (id, data) VALUES (?, ?)", [item.id, JSON.stringify(item)]);
   await stamp(auth?.staffName ?? "Staff", "menu.prep", `${item.name} ${minutes}m`);
-  return item;
+  const slim = slimMenuItem(item);
+  publishSync({ kind: "menu", item: slim });
+  return slim;
 }
 
 export function unitPriceFor(item: MenuItem, outletId: string, size?: CartLine["size"], toppings: string[] = []) {

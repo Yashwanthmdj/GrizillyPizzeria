@@ -3,7 +3,9 @@ node_modules
 .env
 .env.*
 !.env.example
+# Root-anchored only — do not exclude src/data/
 /data/
+/backups/
 .output
 .vercel
 .tanstack

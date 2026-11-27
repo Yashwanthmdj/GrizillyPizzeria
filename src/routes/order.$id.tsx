@@ -93,16 +93,26 @@ function OrderPage() {
   const { id } = Route.useParams();
   const db = useDB();
   const o = db.orders.find((x) => x.id === id);
-  const prev = useRef(o?.status);
+  const prev = useRef<OrderStatus | undefined>(undefined);
+  const celebrated = useRef(false);
   const [party, setParty] = useState(false);
   const [paying, setPaying] = useState(false);
   useEffect(() => {
-    if (o && o.status === "Ready" && prev.current !== "Ready") {
+    if (!o) return;
+    const becameReady = o.status === "Ready" && prev.current !== undefined && prev.current !== "Ready";
+    // Also celebrate once if the shopper opens the page already on Ready (first paint).
+    const openedReady = o.status === "Ready" && prev.current === undefined && !celebrated.current;
+    let timer: number | undefined;
+    if ((becameReady || openedReady) && !celebrated.current) {
+      celebrated.current = true;
       setParty(true);
       toast.success("Your order is ready! 🍕");
-      setTimeout(() => setParty(false), 3500);
+      timer = window.setTimeout(() => setParty(false), 3800);
     }
-    prev.current = o?.status;
+    prev.current = o.status;
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
   }, [o?.status, o]);
   if (!o)
     return (

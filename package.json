@@ -15,7 +15,14 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:interakt": "node scripts/interakt-smoke.mjs"
+    "test:interakt": "node scripts/interakt-smoke.mjs",
+    "staff:rotate": "node scripts/rotate-staff-passwords.mjs",
+    "images:migrate": "node scripts/migrate-embedded-images.mjs",
+    "images:measure": "node scripts/measure-snapshot-sizes.mjs",
+    "images:optimize": "node scripts/optimize-menu-images.mjs",
+    "images:sync-measure": "node scripts/measure-sync.mjs",
+    "staging:prepare": "node scripts/staging-prepare.mjs",
+    "staging:loadtest": "node scripts/loadtest-harness.mjs"
   },
   "overrides": {
     "rolldown": "1.2.1"
@@ -71,6 +78,7 @@
     "react-hook-form": "^7.71.2",
     "react-resizable-panels": "^4.6.5",
     "recharts": "^2.15.4",
+    "sharp": "^0.35.5",
     "sonner": "^2.0.7",
     "tailwind-merge": "^3.5.0",
     "tailwindcss": "^4.2.1",
@@ -86,6 +94,7 @@
     "@types/node": "^22.16.5",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
+    "@types/sharp": "^0.31.1",
     "@vitejs/plugin-react": "^5.2.0",
     "eslint": "^9.32.0",
     "eslint-config-prettier": "^10.1.1",

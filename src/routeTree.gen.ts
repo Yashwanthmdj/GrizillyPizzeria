@@ -43,6 +43,7 @@ import { Route as KitchenStaffRouteImport } from './routes/kitchen.staff'
 import { Route as KitchenLoginRouteImport } from './routes/kitchen_.login'
 import { Route as MenuSlugRouteImport } from './routes/menu_.$slug'
 import { Route as OrderIdRouteImport } from './routes/order.$id'
+import { Route as ApiSyncStreamRouteImport } from './routes/api/sync/stream'
 import { Route as ApiPaymentsOrderIdStatusRouteImport } from './routes/api/payments/$orderId/status'
 import { Route as ApiPaymentsRazorpayCreateOrderRouteImport } from './routes/api/payments/razorpay/create-order'
 import { Route as ApiPaymentsRazorpayVerifyRouteImport } from './routes/api/payments/razorpay/verify'
@@ -217,6 +218,11 @@ const OrderIdRoute = OrderIdRouteImport.update({
   path: '/order/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiSyncStreamRoute = ApiSyncStreamRouteImport.update({
+  id: '/api/sync/stream',
+  path: '/api/sync/stream',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiPaymentsOrderIdStatusRoute =
   ApiPaymentsOrderIdStatusRouteImport.update({
     id: '/api/payments/$orderId/status',
@@ -271,6 +277,7 @@ export interface FileRoutesByFullPath {
   '/order/$id': typeof OrderIdRoute
   '/admin/': typeof AdminIndexRoute
   '/kitchen/': typeof KitchenIndexRoute
+  '/api/sync/stream': typeof ApiSyncStreamRoute
   '/api/payments/$orderId/status': typeof ApiPaymentsOrderIdStatusRoute
   '/api/payments/razorpay/create-order': typeof ApiPaymentsRazorpayCreateOrderRoute
   '/api/payments/razorpay/verify': typeof ApiPaymentsRazorpayVerifyRoute
@@ -308,6 +315,7 @@ export interface FileRoutesByTo {
   '/order/$id': typeof OrderIdRoute
   '/admin': typeof AdminIndexRoute
   '/kitchen': typeof KitchenIndexRoute
+  '/api/sync/stream': typeof ApiSyncStreamRoute
   '/api/payments/$orderId/status': typeof ApiPaymentsOrderIdStatusRoute
   '/api/payments/razorpay/create-order': typeof ApiPaymentsRazorpayCreateOrderRoute
   '/api/payments/razorpay/verify': typeof ApiPaymentsRazorpayVerifyRoute
@@ -348,6 +356,7 @@ export interface FileRoutesById {
   '/order/$id': typeof OrderIdRoute
   '/admin/': typeof AdminIndexRoute
   '/kitchen/': typeof KitchenIndexRoute
+  '/api/sync/stream': typeof ApiSyncStreamRoute
   '/api/payments/$orderId/status': typeof ApiPaymentsOrderIdStatusRoute
   '/api/payments/razorpay/create-order': typeof ApiPaymentsRazorpayCreateOrderRoute
   '/api/payments/razorpay/verify': typeof ApiPaymentsRazorpayVerifyRoute
@@ -389,6 +398,7 @@ export interface FileRouteTypes {
     | '/order/$id'
     | '/admin/'
     | '/kitchen/'
+    | '/api/sync/stream'
     | '/api/payments/$orderId/status'
     | '/api/payments/razorpay/create-order'
     | '/api/payments/razorpay/verify'
@@ -426,6 +436,7 @@ export interface FileRouteTypes {
     | '/order/$id'
     | '/admin'
     | '/kitchen'
+    | '/api/sync/stream'
     | '/api/payments/$orderId/status'
     | '/api/payments/razorpay/create-order'
     | '/api/payments/razorpay/verify'
@@ -465,6 +476,7 @@ export interface FileRouteTypes {
     | '/order/$id'
     | '/admin/'
     | '/kitchen/'
+    | '/api/sync/stream'
     | '/api/payments/$orderId/status'
     | '/api/payments/razorpay/create-order'
     | '/api/payments/razorpay/verify'
@@ -491,6 +503,7 @@ export interface RootRouteChildren {
   KitchenLoginRoute: typeof KitchenLoginRoute
   MenuSlugRoute: typeof MenuSlugRoute
   OrderIdRoute: typeof OrderIdRoute
+  ApiSyncStreamRoute: typeof ApiSyncStreamRoute
   ApiPaymentsOrderIdStatusRoute: typeof ApiPaymentsOrderIdStatusRoute
   ApiPaymentsRazorpayCreateOrderRoute: typeof ApiPaymentsRazorpayCreateOrderRoute
   ApiPaymentsRazorpayVerifyRoute: typeof ApiPaymentsRazorpayVerifyRoute
@@ -736,6 +749,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrderIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/sync/stream': {
+      id: '/api/sync/stream'
+      path: '/api/sync/stream'
+      fullPath: '/api/sync/stream'
+      preLoaderRoute: typeof ApiSyncStreamRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/payments/$orderId/status': {
       id: '/api/payments/$orderId/status'
       path: '/api/payments/$orderId/status'
@@ -826,6 +846,7 @@ const rootRouteChildren: RootRouteChildren = {
   KitchenLoginRoute: KitchenLoginRoute,
   MenuSlugRoute: MenuSlugRoute,
   OrderIdRoute: OrderIdRoute,
+  ApiSyncStreamRoute: ApiSyncStreamRoute,
   ApiPaymentsOrderIdStatusRoute: ApiPaymentsOrderIdStatusRoute,
   ApiPaymentsRazorpayCreateOrderRoute: ApiPaymentsRazorpayCreateOrderRoute,
   ApiPaymentsRazorpayVerifyRoute: ApiPaymentsRazorpayVerifyRoute,

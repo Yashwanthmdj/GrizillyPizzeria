@@ -29,15 +29,11 @@ npm run lint
 
 ## Staff logins
 
-Usernames and passwords are hashed with scrypt and written into SQLite on boot. Change them with env vars (see `.env.example`). Defaults:
+Staff passwords are scrypt-hashed in SQLite. Set `GRIZZLY_OWNER_PASSWORD` and `GRIZZLY_KITCHEN1_PASSWORD` in the host environment (see `.env.example`). There are **no password fallbacks in source**. Startup only *creates* missing staff rows from env — it never overwrites existing hashes. Rotate with the owner-only `rotateStaffPasswordFromEnv` server function after updating env. The obsolete `kitchen.outlet2` account is deactivated.
 
-| Who              | Username           | Password           |
-| ---------------- | ------------------ | ------------------ |
-| Owner            | `owner`            | `Grizzly#Owner26`  |
-| Kitchen outlet 1 | `kitchen.outlet1`  | `Grizzly#Kitchen1` |
-| Kitchen outlet 2 | `kitchen.outlet2`  | `Grizzly#Kitchen2` |
+Default usernames (override with env): `owner`, `kitchen.outlet1`.
 
-Customers create an account with phone + password (8+ characters, letter and number). Sessions are AES-encrypted httpOnly cookies. Five failed staff attempts lock the account for 15 minutes.
+Customer sessions use name + phone. Staff and customer cookies are AES-encrypted httpOnly. Five failed staff attempts lock the account for 15 minutes.
 
 Coupons: `BEAR50` (Rs 50 off, min Rs 399), `SLICE10` (10% off, min Rs 299).
 

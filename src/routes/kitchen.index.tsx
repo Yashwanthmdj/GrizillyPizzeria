@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { VegDot } from "@/components/brand";
 import { SyncBadge } from "@/components/staff/SyncBadge";
 import { useKitchenOutletId } from "@/components/staff/StaffShell";
-import { refreshShop, useDB } from "@/services/store";
+import { useDB } from "@/services/store";
 import { markCounterCollected, setLineReady, setOrderStatus, updateOutlet } from "@/services/api";
 import { inr } from "@/services/pricing";
 import { canOrder, isOpenNow } from "@/services/outlet-status";
@@ -63,13 +63,6 @@ function Board() {
   const perOrder = minutesPerOrder(outlet);
   const takingOrders = outlet ? canOrder(outlet) : false;
   const seen = useRef<Set<string>>(new Set(orders.map((o) => o.id)));
-
-  // Kitchen board: pull fresh tickets every 5s without a manual refresh.
-  useEffect(() => {
-    void refreshShop();
-    const t = setInterval(() => void refreshShop(), 5000);
-    return () => clearInterval(t);
-  }, [outletId]);
 
   useEffect(() => {
     const fresh = orders.filter((o) => o.status === "Placed" && !seen.current.has(o.id));
@@ -259,7 +252,12 @@ function OrderCard({
 }) {
   const [rejecting, setRejecting] = useState(false);
   const mins = Math.floor((now - o.createdAt) / 6e4);
+  const busy = !!o.pendingSync;
   const act = async (s: OrderStatus, r?: string) => {
+    if (busy) {
+      toast.error("Still confirming the previous update…");
+      return;
+    }
     try {
       await setOrderStatus(o.id, s, r);
       toast(`#${o.number} → ${s}`);
@@ -341,7 +339,8 @@ function OrderCard({
                 size="sm"
                 variant="secondary"
                 className="mt-1 ml-6"
-                onClick={() => setLineReady(o.id, l.lineId)}
+                disabled={busy}
+                onClick={() => void setLineReady(o.id, l.lineId)}
               >
                 Mark ready
               </Button>
@@ -354,10 +353,10 @@ function OrderCard({
       <div className="mt-3 flex flex-wrap gap-2">
         {o.status === "Placed" && !rejecting && (
           <>
-            <Button size="lg" variant="success" className="flex-1" onClick={() => act("Accepted")}>
+            <Button size="lg" variant="success" className="flex-1" disabled={busy} onClick={() => act("Accepted")}>
               Accept
             </Button>
-            <Button size="lg" variant="outline" onClick={() => setRejecting(true)}>
+            <Button size="lg" variant="outline" disabled={busy} onClick={() => setRejecting(true)}>
               Reject
             </Button>
           </>
@@ -367,7 +366,7 @@ function OrderCard({
             <p className="text-sm font-semibold">Why reject?</p>
             <div className="flex flex-wrap gap-2">
               {REASONS.map((r) => (
-                <Button key={r} size="sm" variant="destructive" onClick={() => act("Rejected", r)}>
+                <Button key={r} size="sm" variant="destructive" disabled={busy} onClick={() => act("Rejected", r)}>
                   {r}
                 </Button>
               ))}
@@ -378,17 +377,17 @@ function OrderCard({
           </div>
         )}
         {o.status === "Accepted" && (
-          <Button size="lg" className="flex-1" onClick={() => act("Preparing")}>
+          <Button size="lg" className="flex-1" disabled={busy} onClick={() => act("Preparing")}>
             Start preparing
           </Button>
         )}
         {o.status === "Preparing" && (
-          <Button size="lg" variant="warning" className="flex-1" onClick={() => act("Ready")}>
+          <Button size="lg" variant="warning" className="flex-1" disabled={busy} onClick={() => act("Ready")}>
             Mark ready
           </Button>
         )}
         {o.status === "Ready" && (
-          <Button size="lg" variant="success" className="flex-1" onClick={() => act("Collected")}>
+          <Button size="lg" variant="success" className="flex-1" disabled={busy} onClick={() => act("Collected")}>
             Handed over
           </Button>
         )}
@@ -397,6 +396,7 @@ function OrderCard({
             size="lg"
             variant="outline"
             className="flex-1"
+            disabled={busy}
             onClick={async () => {
               try {
                 await markCounterCollected(o.id);

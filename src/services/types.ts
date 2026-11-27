@@ -94,6 +94,8 @@ export interface Order {
   pointsEarned: number;
   payment: PaymentMethod;
   paid: boolean;
+  /** Client-only: optimistic kitchen mutation not yet confirmed by the server. */
+  pendingSync?: boolean | undefined;
   /** Separate from kitchen status. Online orders stay unpaid until Razorpay capture is verified. */
   paymentStatus?: PaymentStatus | undefined;
   razorpayOrderId?: string | undefined;
@@ -110,6 +112,8 @@ export interface Order {
   promisedAt: number;
   scheduledFor?: number | undefined;
   notes?: string | undefined;
+  /** Client attempt key — retries with the same key return this order, not a duplicate. */
+  checkoutKey?: string | undefined;
 }
 
 export interface Customer {
@@ -231,6 +235,8 @@ export interface DB {
   workers: KitchenWorker[];
   attendance: AttendanceRecord[];
   nextNumber: number;
+  /** Monotonic change-log token from the server sync bus (bootstrap only). */
+  syncVersion?: number | undefined;
 }
 
 export interface Session {

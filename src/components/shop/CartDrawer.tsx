@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { EASE, Img, VegDot } from "@/components/brand";
 import { useDB, useSession } from "@/services/store";
 import { addToCart, setQty } from "@/services/api";
+import { resolveLineImage } from "@/lib/menu-images";
 import {
   billOptions,
   cartSubtotal,
@@ -97,7 +98,11 @@ export function CartDrawer() {
                         exit={{ opacity: 0, x: 40 }}
                         className="flex gap-3 rounded-2xl bg-card p-3 shadow-warm"
                       >
-                        <Img src={l.image} alt={l.name} className="size-16 rounded-xl" />
+                        <Img
+                          src={resolveLineImage(l, db.menu)}
+                          alt={l.name}
+                          className="size-16 rounded-xl"
+                        />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
                             <VegDot veg={l.veg} />
