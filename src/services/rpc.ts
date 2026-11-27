@@ -484,6 +484,14 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
     return verifyOnlinePayment(await customerActor(), data);
   });
 
+export const confirmRazorpayPaymentFn = createServerFn({ method: "POST" })
+  .validator(z.object({ orderId: z.string() }))
+  .handler(async ({ data }) => {
+    const { reconcileOnlinePayment } = await import("@/data/payments");
+    const order = await reconcileOnlinePayment(await customerActor(), data.orderId);
+    return { orderId: order.id, number: order.number, paid: order.paid, payment: order.payment };
+  });
+
 export const paymentStatusFn = createServerFn({ method: "GET" })
   .validator(z.object({ orderId: z.string() }))
   .handler(async ({ data }) => {

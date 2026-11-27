@@ -1,0 +1,14 @@
+node_modules
+.git
+.env
+.env.*
+!.env.example
+/data/
+.output
+.vercel
+.tanstack
+.nitro
+dist
+*.log
+.DS_Store
+output

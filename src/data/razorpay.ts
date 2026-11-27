@@ -187,6 +187,62 @@ export async function fetchProviderPayment(paymentId: string) {
   }
 }
 
+function readPaymentRecord(value: unknown): RazorpayPaymentEntity | null {
+  if (!value || typeof value !== "object") return null;
+  const entity = value as Record<string, unknown>;
+  if (typeof entity["id"] !== "string" || typeof entity["order_id"] !== "string") return null;
+  return {
+    id: entity["id"],
+    order_id: entity["order_id"],
+    amount: Number(entity["amount"] ?? 0),
+    currency: typeof entity["currency"] === "string" ? entity["currency"] : "",
+    status: typeof entity["status"] === "string" ? entity["status"] : "",
+    ...(typeof entity["captured"] === "boolean" ? { captured: entity["captured"] } : {}),
+    ...(typeof entity["error_code"] === "string" ? { error_code: entity["error_code"] } : {}),
+    ...(typeof entity["error_description"] === "string"
+      ? { error_description: entity["error_description"] }
+      : {}),
+  };
+}
+
+/** Payments attempted against one Razorpay order, newest first. */
+export async function fetchOrderPayments(razorpayOrderId: string) {
+  if (!/^order_[A-Za-z0-9]+$/.test(razorpayOrderId)) throw new Error("Payment does not match this order.");
+  const cfg = razorpayConfig();
+  const auth = Buffer.from(`${cfg.keyId}:${cfg.keySecret}`).toString("base64");
+  let response: Response;
+  try {
+    response = await fetch(`https://api.razorpay.com/v1/orders/${razorpayOrderId}/payments`, {
+      headers: { Authorization: `Basic ${auth}` },
+    });
+  } catch {
+    console.error("[razorpay] list payments failed");
+    throw new Error("Could not confirm the payment with Razorpay. Try again.");
+  }
+  if (!response.ok) {
+    console.error("[razorpay] list payments failed", response.status);
+    throw new Error("Could not confirm the payment with Razorpay. Try again.");
+  }
+  const body = (await response.json()) as { items?: unknown };
+  const items = Array.isArray(body.items) ? body.items : [];
+  return items.map(readPaymentRecord).filter((item): item is RazorpayPaymentEntity => !!item);
+}
+
+/** Capture can land a moment after Checkout says the payment succeeded. */
+export async function awaitReadyPayment(paymentId: string, expectedPaise: number) {
+  let payment = await fetchProviderPayment(paymentId);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const ready = payment.status === "captured" || payment.status === "authorized" || payment.status === "failed" || payment.captured === true;
+    if (ready) break;
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    payment = await fetchProviderPayment(paymentId);
+  }
+  if (payment.status === "failed") {
+    throw new Error(payment.error_description?.slice(0, 180) || "Payment didn't go through. Try another method.");
+  }
+  return ensureCaptured(payment, expectedPaise);
+}
+
 /** Authorized payments are captured here so the order is marked paid only after capture. */
 export async function ensureCaptured(payment: RazorpayPaymentEntity, expectedPaise: number) {
   if (payment.status === "captured" || payment.captured === true) return payment;

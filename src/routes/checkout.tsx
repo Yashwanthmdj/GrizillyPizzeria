@@ -12,7 +12,7 @@ import { AuthPanel } from "@/components/shop/AuthPanel";
 import {
   applyCoupon,
   clearCoupon,
-  fetchPaymentStatus,
+  confirmRazorpayPayment,
   placeOrder,
   selectOutlet,
   setRedeem,
@@ -126,7 +126,11 @@ function Checkout() {
       if (session.totalRupees !== bill.total) {
         toast(`Total updated to ${inr(session.totalRupees)}`);
       }
-      const result = await openRazorpayCheckout(
+      setPayPhase("idle");
+      await new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)));
+      });
+      const outcome = await openRazorpayCheckout(
         {
           keyId: session.keyId,
           razorpayOrderId: session.razorpayOrderId,
@@ -148,18 +152,23 @@ function Checkout() {
           nav({ to: "/order/$id", params: { id: order.id } });
         },
       );
-      if (result === "paid") {
+      if (outcome.result === "paid") {
         setPayPhase("idle");
         return;
       }
-      const status = await fetchPaymentStatus(session.orderId);
-      if (status.paid) {
+      const confirmed = await confirmRazorpayPayment(session.orderId);
+      if (confirmed.paid) {
         setPayPhase("idle");
-        toast.success(`Order #${status.number} paid!`);
-        nav({ to: "/order/$id", params: { id: status.orderId } });
+        toast.success(`Order #${confirmed.number} paid!`);
+        nav({ to: "/order/$id", params: { id: confirmed.orderId } });
         return;
       }
-      setPayPhase(result === "failed" ? "failed" : "cancelled");
+      const testHint =
+        outcome.result === "failed" && session.keyId.startsWith("rzp_test_")
+          ? " Real UPI and cards are declined while Razorpay is in test mode."
+          : "";
+      setPayError(`${outcome.message}${testHint}`.trim());
+      setPayPhase(outcome.result === "failed" ? "failed" : "cancelled");
     } catch (e) {
       setPayError((e as Error).message);
       setPayPhase("failed");

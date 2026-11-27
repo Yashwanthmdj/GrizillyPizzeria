@@ -11,10 +11,11 @@ import {
 } from "./repo";
 import type { AuthSession } from "./session";
 import {
+  awaitReadyPayment,
   captureDecision,
   createProviderOrder,
   ensureCaptured,
-  fetchProviderPayment,
+  fetchOrderPayments,
   paymentSettlePlan,
   publicKeyId,
   razorpayConfig,
@@ -408,11 +409,30 @@ export async function verifyOnlinePayment(
     if (order.payment !== "online") throw new Error("This order is paid at the counter.");
     const row = await paymentByRazorpayOrder(input.razorpayOrderId);
     if (!row || row.orderId !== order.id) throw new Error("Payment does not match this order.");
-    let payment = await fetchProviderPayment(input.razorpayPaymentId);
-    if (payment.order_id !== input.razorpayOrderId) throw new Error("Payment does not match this order.");
-    payment = await ensureCaptured(payment, row.amountPaise);
-    return settleCapturedPayment({ razorpayOrderId: input.razorpayOrderId, payment });
+    const fetched = await awaitReadyPayment(input.razorpayPaymentId, row.amountPaise);
+    if (fetched.order_id !== input.razorpayOrderId) throw new Error("Payment does not match this order.");
+    return settleCapturedPayment({ razorpayOrderId: input.razorpayOrderId, payment: fetched });
   });
+}
+
+/** If Checkout closed before the browser got the success callback, settle a capture Razorpay already has. */
+export async function reconcileOnlinePayment(auth: AuthSession | null, orderId: string) {
+  const phone = customerPhone(auth);
+  const order = await getOrderById(orderId);
+  if (!order || order.phone !== phone) throw new Error("Order not found.");
+  if (order.paid || order.payment !== "online") return order;
+  const row = await latestOnlinePayment(order.id);
+  const razorpayOrderId = row?.razorpayOrderId;
+  if (!razorpayOrderId) return order;
+  const attempts = await fetchOrderPayments(razorpayOrderId);
+  const match = attempts.find(
+    (payment) =>
+      payment.order_id === razorpayOrderId &&
+      (payment.status === "captured" || payment.status === "authorized" || payment.captured === true),
+  );
+  if (!match) return order;
+  const payment = await ensureCaptured(match, row.amountPaise);
+  return serialize(() => settleCapturedPayment({ razorpayOrderId, payment }));
 }
 
 export async function paymentStatus(auth: { customer: AuthSession | null; staff: AuthSession | null }, orderId: string) {

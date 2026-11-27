@@ -22,6 +22,7 @@ import {
   markCounterCollectedFn,
   paymentStatusFn,
   placeOrderFn,
+  confirmRazorpayPaymentFn,
   resumeRazorpayCheckoutFn,
   startRazorpayCheckoutFn,
   verifyRazorpayPaymentFn,
@@ -256,6 +257,13 @@ export async function verifyRazorpayPayment(input: {
   if (order.paid) finishPaidCheckout(order.id);
   await bump();
   return order;
+}
+
+export async function confirmRazorpayPayment(orderId: string) {
+  const result = await confirmRazorpayPaymentFn({ data: { orderId } });
+  if (result.paid) finishPaidCheckout(result.orderId);
+  await bump();
+  return result;
 }
 
 export async function fetchPaymentStatus(orderId: string) {

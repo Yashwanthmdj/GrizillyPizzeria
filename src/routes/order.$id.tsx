@@ -12,7 +12,7 @@ const Confetti = lazy(() =>
   import("@/components/shop/Confetti").then((m) => ({ default: m.Confetti })),
 );
 import { useDB } from "@/services/store";
-import { resumeRazorpayCheckout, verifyRazorpayPayment } from "@/services/api";
+import { confirmRazorpayPayment, resumeRazorpayCheckout, verifyRazorpayPayment } from "@/services/api";
 import { openRazorpayCheckout } from "@/components/shop/razorpay-checkout";
 import { paymentCaption } from "@/services/payment-status";
 import { inr } from "@/services/pricing";
@@ -49,7 +49,7 @@ async function retryPayment(order: Order, setPaying: (busy: boolean) => void) {
       toast.success(`Order #${session.number} is already paid.`);
       return;
     }
-    const result = await openRazorpayCheckout(
+    const outcome = await openRazorpayCheckout(
       {
         keyId: session.keyId,
         razorpayOrderId: session.razorpayOrderId,
@@ -70,8 +70,18 @@ async function retryPayment(order: Order, setPaying: (busy: boolean) => void) {
         toast.success(`Order #${paid.number} paid!`);
       },
     );
-    if (result === "failed") toast.error("Payment didn't go through. You can try again.");
-    if (result === "dismissed") toast("Payment was not completed.");
+    if (outcome.result === "paid") return;
+    const confirmed = await confirmRazorpayPayment(order.id);
+    if (confirmed.paid) {
+      toast.success(`Order #${confirmed.number} paid!`);
+      return;
+    }
+    const testHint =
+      outcome.result === "failed" && session.keyId.startsWith("rzp_test_")
+        ? " Real UPI and cards are declined while Razorpay is in test mode."
+        : "";
+    if (outcome.result === "failed") toast.error(`${outcome.message}${testHint}`.trim());
+    if (outcome.result === "dismissed") toast("Payment was not completed.");
   } catch (error) {
     toast.error((error as Error).message);
   } finally {
