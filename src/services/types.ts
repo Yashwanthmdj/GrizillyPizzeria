@@ -243,4 +243,6 @@ export interface Session {
   redeemStepId: ID | null;
   couponCode: string | null;
   kitchenOutlet?: ID | undefined;
+  /** True only after an explicit sign-out — keeps auth stable across flaky refreshes. */
+  signedOut?: boolean | undefined;
 }

@@ -76,7 +76,7 @@ function sampleOrders(menu: MenuItem[], outlets: Outlet[], now: number): Order[]
           prepMinutes: 16,
         },
       ];
-  const outletIds = outlets.length ? outlets.map((o) => o.id) : ["o1", "o2"];
+  const outletIds = outlets.length ? outlets.map((o) => o.id) : ["o1"];
   const orders: Order[] = [];
   let number = 5000;
   for (let day = 364; day >= 0; day--) {

@@ -12,6 +12,8 @@ import {
   changeCustomerPasswordFn,
   customerPasswordLoginFn,
   registerCustomerFn,
+  identifyCustomerFn,
+  createOutletFn,
   sendMarketingCampaignFn,
   setMarketingConsentFn,
   deleteCouponFn,
@@ -43,7 +45,7 @@ import {
   verifyScanFn,
 } from "@/services/rpc";
 import { cartSubtotal, unitPrice, validateCoupon } from "./pricing";
-import { getDB, getSession, refreshShop, setSession } from "./store";
+import { getDB, getSession, refreshShop, setSession, upsertLocalOrder } from "./store";
 import type {
   CartLine,
   Coupon,
@@ -118,7 +120,7 @@ export async function applyCoupon(code: string) {
 
 export async function customerPasswordLogin(username: string, password: string) {
   const user = await customerPasswordLoginFn({ data: { username, password } });
-  setSession((s) => ({ ...s, phone: user.phone, customerName: user.name }));
+  setSession((s) => ({ ...s, phone: user.phone, customerName: user.name, signedOut: false }));
   await bump();
   return user;
 }
@@ -130,7 +132,15 @@ export async function registerCustomer(input: {
   password: string;
 }) {
   const user = await registerCustomerFn({ data: input });
-  setSession((s) => ({ ...s, phone: user.phone, customerName: user.name }));
+  setSession((s) => ({ ...s, phone: user.phone, customerName: user.name, signedOut: false }));
+  await bump();
+  return user;
+}
+
+/** Simple name + phone sign-in / checkout identity. */
+export async function identifyCustomer(input: { name: string; phone: string }) {
+  const user = await identifyCustomerFn({ data: input });
+  setSession((s) => ({ ...s, phone: user.phone, customerName: user.name, signedOut: false }));
   await bump();
   return user;
 }
@@ -155,7 +165,7 @@ export async function sendWhatsAppMarketingCampaign(input: {
 
 export function signOutCustomer() {
   void customerLogoutFn();
-  setSession((s) => ({ ...s, phone: null, customerName: null }));
+  setSession((s) => ({ ...s, phone: null, customerName: null, signedOut: true }));
 }
 
 export async function updateProfile(input: { name: string; email: string }) {
@@ -237,6 +247,9 @@ export async function startRazorpayCheckout(input: {
   rememberOrder(session.orderId);
   if (session.alreadyPaid) finishPaidCheckout(session.orderId);
   await bump();
+  // Keep My Orders populated even if the next poll is slow.
+  const local = getDB().orders.find((o) => o.id === session.orderId);
+  if (local) upsertLocalOrder(local);
   return session;
 }
 
@@ -303,8 +316,9 @@ export async function placeOrder(input: {
     cart: [],
     redeemStepId: null,
     couponCode: null,
-    myOrders: [order.id, ...ss.myOrders],
+    myOrders: [order.id, ...ss.myOrders.filter((id) => id !== order.id)],
   }));
+  upsertLocalOrder(order);
   await bump();
   return order;
 }
@@ -363,6 +377,21 @@ export async function confirmPickup(orderId: string) {
   const order = await confirmPickupFn({ data: { orderId } });
   await bump();
   return order;
+}
+
+export async function createOutlet(input: {
+  short: string;
+  address: string;
+  hours?: string;
+  phone?: string;
+  openHour?: number;
+  closeHour?: number;
+  mapUrl?: string;
+  minutesPerOrder?: number;
+}) {
+  const outlet = await createOutletFn({ data: input });
+  await bump();
+  return outlet;
 }
 
 export async function updateOutlet(id: string, patch: Partial<Outlet>) {

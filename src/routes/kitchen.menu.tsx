@@ -63,7 +63,7 @@ function KMenu() {
               veg: true,
               price: 299,
               image: menuPhotos.margherita,
-              availability: { o1: true, o2: true },
+              availability: Object.fromEntries(db.outlets.map((o) => [o.id, true])),
               priceOverride: {},
               sizes: undefined,
               toppings: [],

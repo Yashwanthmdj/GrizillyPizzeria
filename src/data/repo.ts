@@ -142,8 +142,32 @@ export async function ensureSeed() {
     await fillBlankZomatoLink();
     await applyGstWithoutPackaging();
     await applyShopContacts();
+    await ensureSingleDefaultOutlet();
     await syncStaffPasswords();
   });
+}
+
+/** Fresh shops get Outlet 1 only; drop the old seeded Outlet 2 so admins add dens themselves. */
+async function ensureSingleDefaultOutlet() {
+  if ((await meta("outlets_layout")) === "single-default-v1") return;
+  const primary = OUTLETS[0];
+  if (primary) {
+    const existing = await exec("SELECT id FROM outlets WHERE id = ?", [primary.id]);
+    if (!existing.rows.length) {
+      await exec("INSERT OR REPLACE INTO outlets (id, data) VALUES (?, ?)", [
+        primary.id,
+        JSON.stringify(primary),
+      ]);
+    }
+  }
+  const o2 = await exec("SELECT data FROM outlets WHERE id = ?", ["o2"]);
+  if (o2.rows[0]) {
+    const data = parseJson<Outlet | null>(s(o2.rows[0], "data"), null);
+    if (data && (data.short === "Outlet 2" || /Kavuri Hills/i.test(data.address ?? ""))) {
+      await exec("DELETE FROM outlets WHERE id = ?", ["o2"]);
+    }
+  }
+  await setMeta("outlets_layout", "single-default-v1");
 }
 
 function staffSecrets() {
@@ -161,13 +185,6 @@ function staffSecrets() {
       role: "kitchen" as const,
       outletId: "o1",
       password: env("GRIZZLY_KITCHEN1_PASSWORD") ?? "Grizzly#Kitchen1",
-    },
-    {
-      username: (env("GRIZZLY_KITCHEN2_USER") ?? "kitchen.outlet2").toLowerCase(),
-      name: "Outlet 2 Kitchen",
-      role: "kitchen" as const,
-      outletId: "o2",
-      password: env("GRIZZLY_KITCHEN2_PASSWORD") ?? "Grizzly#Kitchen2",
     },
   ];
 }
@@ -723,6 +740,59 @@ export async function registerCustomer(input: {
   });
 }
 
+/**
+ * Simple shopper identify: name + phone only (no password).
+ * Creates the customer on first visit and reuses them by phone for visit tracking.
+ */
+export async function identifyCustomer(input: { name: string; phone: string }) {
+  await ensureSeed();
+  const name = input.name.trim();
+  if (name.length < 2) throw new Error("Enter your name.");
+  requireIdentity(phoneIssue(input.phone));
+  const phone = normalizePhone(input.phone);
+  if (!rateOk(`cust-identify:${phone}`, 20, 10 * 60_000)) {
+    throw new Error("Too many attempts. Wait a few minutes.");
+  }
+
+  return serialize(async () => {
+    const existing = await exec(
+      "SELECT phone, name, username, credential_version FROM customers WHERE phone = ?",
+      [phone],
+    );
+    const row = existing.rows[0];
+    if (row) {
+      await exec("UPDATE customers SET name = ? WHERE phone = ?", [name, phone]);
+      return {
+        phone,
+        name,
+        username: maybeS(row, "username") ?? phone,
+        credentialVersion: n(row, "credential_version") || 1,
+      };
+    }
+    const passwordHash = await hashPassword(`guest:${phone}:${randomGuestSecret()}`);
+    const username = `g_${phone}`;
+    try {
+      await exec(
+        `INSERT INTO customers (phone, name, username, email, password_hash, points, lifetime_points, visits, streak, history, failed_attempts, credential_version)
+         VALUES (?, ?, ?, NULL, ?, 0, 0, 0, 0, '[]', 0, 1)`,
+        [phone, name, username, passwordHash],
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      if (/unique/i.test(message)) {
+        await exec("UPDATE customers SET name = ? WHERE phone = ?", [name, phone]);
+        return { phone, name, username, credentialVersion: 1 };
+      }
+      throw error;
+    }
+    return { phone, name, username, credentialVersion: 1 };
+  });
+}
+
+function randomGuestSecret() {
+  return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export async function changeCustomerPassword(
   auth: AuthSession | null,
   input: { currentPassword: string; newPassword: string },
@@ -1140,6 +1210,77 @@ export async function updateOutlet(auth: AuthSession | null, id: string, patch: 
   };
   await exec("INSERT OR REPLACE INTO outlets (id, data) VALUES (?, ?)", [id, JSON.stringify(stored)]);
   await stamp(auth?.staffName ?? "Staff", "outlet.update", `${id}: ${Object.keys(patch).join(", ")}`);
+}
+
+/** Owner adds a new den — appears for customers, kitchen, and admin. */
+export async function createOutlet(
+  auth: AuthSession | null,
+  input: {
+    short: string;
+    address: string;
+    hours?: string;
+    phone?: string;
+    openHour?: number;
+    closeHour?: number;
+    mapUrl?: string;
+    minutesPerOrder?: number;
+  },
+) {
+  requireOwner(auth);
+  const short = input.short.trim() || "New outlet";
+  const address = input.address.trim();
+  if (!address) throw new Error("Enter the outlet address.");
+  const slot = Math.max(1, Math.min(120, Math.round(input.minutesPerOrder ?? 10)));
+  const openHour = Math.max(0, Math.min(23, Math.round(input.openHour ?? 12)));
+  const closeHour = Math.max(1, Math.min(24, Math.round(input.closeHour ?? 24)));
+  const hours = input.hours?.trim() || `${formatHour(openHour)} - ${formatHour(closeHour === 24 ? 0 : closeHour)}`;
+  const phone = (input.phone ?? "").replace(/\D/g, "").slice(0, 10) || "7981104597";
+
+  return serialize(async () => {
+    const outlets = await loadOutlets();
+    let n = outlets.length + 1;
+    let id = `o${n}`;
+    while (outlets.some((o) => o.id === id)) {
+      n += 1;
+      id = `o${n}`;
+    }
+    const outlet: Outlet = {
+      id,
+      name: `Grizzly Pizzeria - ${short}`,
+      short,
+      address,
+      hours,
+      openHour,
+      closeHour,
+      mapUrl: input.mapUrl?.trim() || `https://maps.google.com/?q=${encodeURIComponent(address)}`,
+      phone,
+      waitMinutes: slot,
+      minutesPerOrder: slot,
+      fallbackWaitMinutes: slot,
+      isOpen: true,
+      pauseOrders: false,
+    };
+    await exec("INSERT OR REPLACE INTO outlets (id, data) VALUES (?, ?)", [id, JSON.stringify(outlet)]);
+
+    const menu = await loadMenu();
+    for (const item of menu) {
+      const availability = { ...item.availability, [id]: true };
+      await exec("INSERT OR REPLACE INTO menu_items (id, data) VALUES (?, ?)", [
+        item.id,
+        JSON.stringify({ ...item, availability }),
+      ]);
+    }
+
+    await stamp(auth?.staffName ?? "Owner", "outlet.create", `${id} ${short}`);
+    return outlet;
+  });
+}
+
+function formatHour(h: number) {
+  const hour = ((h % 24) + 24) % 24;
+  const suffix = hour >= 12 ? "PM" : "AM";
+  const twelve = hour % 12 || 12;
+  return `${twelve}:00 ${suffix}`;
 }
 
 export async function upsertMenuItem(auth: AuthSession | null, item: MenuItem) {

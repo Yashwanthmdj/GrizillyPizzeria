@@ -1,24 +1,25 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { AnimatePresence, motion } from "framer-motion";
 import { Check, Loader2, Store, Wallet, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { EASE } from "@/components/brand";
 import { ShopLayout, seo } from "@/components/shop/ShopLayout";
 import { BillLines, Row } from "@/components/shop/Bill";
 import { useDB, useSession } from "@/services/store";
-import { AuthPanel } from "@/components/shop/AuthPanel";
 import {
   applyCoupon,
   clearCoupon,
   confirmRazorpayPayment,
+  identifyCustomer,
   placeOrder,
   selectOutlet,
   setRedeem,
   startRazorpayCheckout,
   verifyRazorpayPayment,
 } from "@/services/api";
+import { phoneIssue } from "@/lib/customer-auth";
 import { openRazorpayCheckout } from "@/components/shop/razorpay-checkout";
 import { billOptions, cartSubtotal, computeBill, inr, validateCoupon } from "@/services/pricing";
 import { canOrder } from "@/services/outlet-status";
@@ -43,7 +44,7 @@ function Checkout() {
   const me = db.customers.find((c) => c.phone === s.phone);
   const [step, setStep] = useState(0);
   const [name, setName] = useState(me?.name ?? s.customerName ?? "");
-  const phone = s.phone ?? "";
+  const [phone, setPhone] = useState(s.phone ?? "");
   const [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState("");
   const [payment, setPayment] = useState<PaymentMethod>("online");
@@ -60,6 +61,13 @@ function Checkout() {
   const [couponCode, setCouponCode] = useState(s.couponCode ?? "");
   const short = Math.max(0, db.settings.minimumOrder - subtotal);
 
+  // One den → pick it automatically so checkout stays short.
+  useEffect(() => {
+    if (s.outletId) return;
+    const only = db.outlets.length === 1 ? db.outlets[0] : null;
+    if (only && canOrder(only)) selectOutlet(only.id);
+  }, [db.outlets, s.outletId]);
+
   if (!s.cart.length)
     return (
       <ShopLayout>
@@ -73,27 +81,29 @@ function Checkout() {
       </ShopLayout>
     );
 
-  if (!s.phone)
-    return (
-      <ShopLayout>
-        <div className="mx-auto max-w-md px-4 py-12 sm:px-6">
-          <h1 className="text-3xl font-bold sm:text-4xl">Sign in to order</h1>
-          <p className="mt-2 text-muted-foreground">Sign in or create an account to place your order.</p>
-          <div className="mt-6 rounded-3xl bg-card p-5 shadow-warm">
-            <AuthPanel defaultName={name} onDone={() => setName((n) => n || name)} />
-          </div>
-        </div>
-      </ShopLayout>
-    );
+  async function ensureIdentity() {
+    const trimmed = name.trim();
+    if (trimmed.length < 2) throw new Error("Enter your name.");
+    const issue = phoneIssue(phone);
+    if (issue) throw new Error(issue);
+    if (s.phone === phone.replace(/\D/g, "").slice(-10) && s.customerName) {
+      if (s.customerName !== trimmed) {
+        await identifyCustomer({ name: trimmed, phone });
+      }
+      return;
+    }
+    await identifyCustomer({ name: trimmed, phone });
+  }
 
   async function finishCounter() {
     if (paying.current) return;
     paying.current = true;
     setBusy(true);
     try {
+      await ensureIdentity();
       const o = await placeOrder({
         payment: "counter",
-        name,
+        name: name.trim(),
         notes: notes || undefined,
       });
       toast.success(`Order #${o.number} placed!`);
@@ -113,8 +123,9 @@ function Checkout() {
     setPayError("");
     setPayPhase("processing");
     try {
+      await ensureIdentity();
       const session = await startRazorpayCheckout({
-        name,
+        name: name.trim(),
         notes: notes || undefined,
       });
       if (session.alreadyPaid) {
@@ -178,7 +189,8 @@ function Checkout() {
     }
   }
 
-  const verified = !!s.phone && s.phone === phone;
+  const phoneDigits = phone.replace(/\D/g, "").slice(0, 10);
+  const detailsReady = name.trim().length >= 2 && !phoneIssue(phoneDigits);
 
   return (
     <ShopLayout>
@@ -263,7 +275,10 @@ function Checkout() {
                 )}
                 {step === 1 && (
                   <div className="space-y-4">
-                    <h2 className="text-2xl font-bold">Who's picking up?</h2>
+                    <h2 className="text-2xl font-bold">Your details</h2>
+                    <p className="text-sm text-muted-foreground">
+                      Name and phone only — we save them so you can track orders and visits.
+                    </p>
                     <Field label="Name">
                       <input
                         value={name}
@@ -272,12 +287,20 @@ function Checkout() {
                         autoComplete="name"
                       />
                     </Field>
-                    {verified ? (
+                    <Field label="Phone">
+                      <input
+                        value={phoneDigits}
+                        inputMode="numeric"
+                        autoComplete="tel"
+                        onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
+                        className={inputCls}
+                        placeholder="10-digit mobile"
+                      />
+                    </Field>
+                    {s.phone && s.phone === phoneDigits && (
                       <p className="flex items-center gap-2 text-sm font-semibold text-success">
-                        <Check className="size-4" /> Signed in as {phone}
+                        <Check className="size-4" /> Signed in as {phoneDigits}
                       </p>
-                    ) : (
-                      <AuthPanel defaultName={name} onDone={() => setName((n) => n || name)} />
                     )}
                     <Field label="Notes for the kitchen (optional)">
                       <textarea
@@ -294,8 +317,18 @@ function Checkout() {
                       <Button
                         size="lg"
                         className="w-full sm:w-auto"
-                        disabled={!verified || !name.trim()}
-                        onClick={() => setStep(2)}
+                        disabled={!detailsReady || busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            await ensureIdentity();
+                            setStep(2);
+                          } catch (e) {
+                            toast.error((e as Error).message);
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
                       >
                         Continue
                       </Button>

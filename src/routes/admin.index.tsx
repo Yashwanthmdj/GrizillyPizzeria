@@ -5,6 +5,7 @@ import { AdminError } from "@/components/admin/ui";
 import { getAnalytics } from "@/services/api";
 import type { Analytics, Period } from "@/services/analytics";
 import { inr } from "@/services/pricing";
+import { useDB } from "@/services/store";
 import { cn } from "@/lib/utils";
 
 const InsightCharts = lazy(() => import("@/components/admin/InsightCharts"));
@@ -21,6 +22,7 @@ const PERIODS: { id: Period; label: string }[] = [
 ];
 
 function Insights() {
+  const db = useDB();
   const [outletId, setOutletId] = useState<string | "all">("all");
   const [period, setPeriod] = useState<Period>("today");
   const [from, setFrom] = useState("");
@@ -85,15 +87,14 @@ function Insights() {
       </div>
       <div className="flex flex-wrap gap-2">
         {[
-          ["all", "All"],
-          ["o1", "Outlet 1"],
-          ["o2", "Outlet 2"],
-        ].map(([id, label]) => (
+          { id: "all" as const, label: "All" },
+          ...db.outlets.map((o) => ({ id: o.id, label: o.short })),
+        ].map(({ id, label }) => (
           <button
             key={id}
             type="button"
             aria-pressed={outletId === id}
-            onClick={() => setOutletId(id as "all")}
+            onClick={() => setOutletId(id)}
             className={cn(
               "h-11 rounded-full px-4 text-sm font-semibold",
               outletId === id ? "bg-primary text-primary-foreground" : "bg-card",

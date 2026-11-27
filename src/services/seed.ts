@@ -28,22 +28,6 @@ export const OUTLETS: Outlet[] = [
     isOpen: true,
     pauseOrders: false,
   },
-  {
-    id: "o2",
-    name: "Grizzly Pizzeria - Outlet 2",
-    short: "Outlet 2",
-    address: "12, Kavuri Hills, Madhapur, Hyderabad",
-    hours: "11:00 AM - 11:00 PM",
-    openHour: 11,
-    closeHour: 23,
-    mapUrl: "https://maps.app.goo.gl/9apAQMGRWYVwQNSi6",
-    phone: "7981104597",
-    waitMinutes: 10,
-    minutesPerOrder: 10,
-    fallbackWaitMinutes: 10,
-    isOpen: true,
-    pauseOrders: false,
-  },
 ];
 
 const FRY_SIZES = [
@@ -77,7 +61,7 @@ const DESC_EXTRAS: { re: RegExp; topping: Topping }[] = [
   { re: /\bchutney\b/i, topping: { name: "Extra Chutney", price: 20, veg: true } },
 ];
 
-const both = { o1: true, o2: true };
+const both = { o1: true };
 
 function defaultPrep(category: MenuItem["category"]) {
   if (category === "Fries") return 6;
@@ -413,7 +397,6 @@ export const DEFAULT_LOYALTY: LoyaltyRule = {
 
 export const DEFAULT_STAFF: Staff[] = [
   { username: "kitchen.outlet1", name: "Outlet 1 Kitchen", role: "kitchen", outletId: "o1" },
-  { username: "kitchen.outlet2", name: "Outlet 2 Kitchen", role: "kitchen", outletId: "o2" },
   { username: "owner", name: "Owner", role: "owner" },
 ];
 
@@ -422,9 +405,6 @@ export function defaultWorkers(): KitchenWorker[] {
     { id: "w1", outletId: "o1", name: "Ravi", role: "cook", active: true },
     { id: "w2", outletId: "o1", name: "Sneha", role: "cook", active: true },
     { id: "w3", outletId: "o1", name: "Imran", role: "counter", active: true },
-    { id: "w4", outletId: "o2", name: "Anu", role: "cook", active: true },
-    { id: "w5", outletId: "o2", name: "Vikram", role: "cook", active: true },
-    { id: "w6", outletId: "o2", name: "Leela", role: "counter", active: true },
   ];
 }
 

@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { VegDot } from "@/components/brand";
 import { SyncBadge } from "@/components/staff/SyncBadge";
 import { useKitchenOutletId } from "@/components/staff/StaffShell";
-import { useDB } from "@/services/store";
+import { refreshShop, useDB } from "@/services/store";
 import { markCounterCollected, setLineReady, setOrderStatus, updateOutlet } from "@/services/api";
 import { inr } from "@/services/pricing";
 import { canOrder, isOpenNow } from "@/services/outlet-status";
@@ -63,6 +63,13 @@ function Board() {
   const perOrder = minutesPerOrder(outlet);
   const takingOrders = outlet ? canOrder(outlet) : false;
   const seen = useRef<Set<string>>(new Set(orders.map((o) => o.id)));
+
+  // Kitchen board: pull fresh tickets every 5s without a manual refresh.
+  useEffect(() => {
+    void refreshShop();
+    const t = setInterval(() => void refreshShop(), 5000);
+    return () => clearInterval(t);
+  }, [outletId]);
 
   useEffect(() => {
     const fresh = orders.filter((o) => o.status === "Placed" && !seen.current.has(o.id));
@@ -164,7 +171,7 @@ function Board() {
       </div>
       {orders.length > 0 && (
         <p className="mb-3 overflow-x-auto text-sm font-semibold text-muted-foreground">
-          Queue · oldest first: {orders.map((o) => `#${o.number}`).join(" → ")}
+          New on top until accepted, then cook order: {orders.map((o) => `#${o.number}`).join(" → ")}
         </p>
       )}
       <div className="space-y-3">

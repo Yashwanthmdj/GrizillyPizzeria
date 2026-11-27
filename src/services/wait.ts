@@ -36,11 +36,22 @@ function byOldest(a: Order, b: Order) {
   return a.createdAt - b.createdAt || a.number - b.number;
 }
 
-/** Kitchen board: oldest first, including ready-for-pickup. */
+function byNewest(a: Order, b: Order) {
+  return b.createdAt - a.createdAt || b.number - a.number;
+}
+
+/**
+ * Kitchen board:
+ * - New tickets (Placed) stay on top until accepted (newest first among them).
+ * - Once accepted, they join the cook queue by arrival order (oldest first).
+ */
 export function liveQueue(orders: Order[], outletId: string) {
-  return orders
-    .filter((o) => o.outletId === outletId && BOARD.includes(o.status) && countsTowardKitchen(o))
-    .sort(byOldest);
+  const live = orders.filter(
+    (o) => o.outletId === outletId && BOARD.includes(o.status) && countsTowardKitchen(o),
+  );
+  const fresh = live.filter((o) => o.status === "Placed").sort(byNewest);
+  const queued = live.filter((o) => o.status !== "Placed").sort(byOldest);
+  return [...fresh, ...queued];
 }
 
 /** Tickets still occupying a cook slot (not handed over, not sitting ready). */

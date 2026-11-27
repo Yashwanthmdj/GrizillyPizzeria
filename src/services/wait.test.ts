@@ -33,19 +33,21 @@ describe("order-queue wait", () => {
       ],
       "o1",
     );
-    expect(q.map((o) => o.number)).toEqual([202, 203]);
+    // Both visible tickets are still Placed → newest first on top.
+    expect(q.map((o) => o.number)).toEqual([203, 202]);
   });
 
-  it("puts oldest tickets first", () => {
+  it("keeps new Placed tickets on top until accepted, then oldest cook queue", () => {
     const q = liveQueue(
       [
         order({ id: "b", number: 102, createdAt: 20, status: "Preparing" }),
         order({ id: "a", number: 101, createdAt: 10, status: "Placed" }),
+        order({ id: "newer", number: 104, createdAt: 40, status: "Placed" }),
         order({ id: "c", number: 103, createdAt: 30, status: "Collected" }),
       ],
       "o1",
     );
-    expect(q.map((o) => o.number)).toEqual([101, 102]);
+    expect(q.map((o) => o.number)).toEqual([104, 101, 102]);
   });
 
   it("gives the 6th order 60 minutes when each order is 10", () => {

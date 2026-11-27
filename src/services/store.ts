@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { emptyCatalog } from "./seed";
-import type { CartLine, DB, Session, Staff } from "./types";
+import type { CartLine, DB, Order, Session, Staff } from "./types";
+import { getAuthFn, getShopFn } from "@/services/rpc";
 
 function normalizeLine(l: CartLine): CartLine {
   return {
@@ -10,9 +11,10 @@ function normalizeLine(l: CartLine): CartLine {
     lineStatus: l.lineStatus || "queued",
   };
 }
-import { getAuthFn, getShopFn } from "@/services/rpc";
 
 const SESSION_KEY = "grizzly-session-v3";
+/** Shop + kitchen poll — keep responsive on kitchen without hammering slow networks. */
+const POLL_MS = 5000;
 
 const emptySession: Session = {
   outletId: null,
@@ -31,6 +33,7 @@ let storeReady = false;
 const listeners = new Set<() => void>();
 let poll: ReturnType<typeof setInterval> | null = null;
 let started = false;
+let refreshing: Promise<void> | null = null;
 
 function readLocal(): Partial<Session> {
   try {
@@ -52,6 +55,7 @@ function persistLocal() {
     kitchenOutlet: session.kitchenOutlet,
     phone: session.phone,
     customerName: session.customerName,
+    signedOut: session.signedOut,
   };
   localStorage.setItem(SESSION_KEY, JSON.stringify(slim));
 }
@@ -74,28 +78,61 @@ export function setSession(fn: (s: Session) => Session) {
   emit();
 }
 
+/** Merge a just-placed order into the local snapshot so My Orders updates immediately. */
+export function upsertLocalOrder(order: Order) {
+  db = {
+    ...db,
+    orders: [order, ...db.orders.filter((o) => o.id !== order.id)],
+  };
+  emit();
+}
+
 export async function refreshShop() {
-  try {
-    const [snap, auth] = await Promise.all([getShopFn(), getAuthFn()]);
-    db = {
-      ...snap,
-      workers: snap.workers ?? [],
-      attendance: snap.attendance ?? [],
-    };
-    session = {
-      ...session,
-      phone: auth.phone,
-      customerName: auth.customerName,
-      staff: (auth.staff as Staff | null) ?? null,
-    };
-    storeReady = true;
-    persistLocal();
-    emit();
-  } catch (error) {
-    console.error(error);
-    storeReady = true;
-    emit();
+  if (refreshing) return refreshing;
+  refreshing = (async () => {
+    try {
+      const [snap, auth] = await Promise.all([getShopFn(), getAuthFn()]);
+      const previous = session;
+      db = {
+        ...snap,
+        workers: snap.workers ?? [],
+        attendance: snap.attendance ?? [],
+        // Keep freshly placed orders that the poll has not returned yet (slow network).
+        orders: mergeOrders(snap.orders, previous.myOrders, db.orders),
+      };
+
+      const serverPhone = auth.phone;
+      const serverName = auth.customerName;
+      const signedOut = !!previous.signedOut && !serverPhone;
+      session = {
+        ...previous,
+        phone: serverPhone ?? (signedOut ? null : previous.phone),
+        customerName: serverName ?? (signedOut ? null : previous.customerName),
+        staff: (auth.staff as Staff | null) ?? null,
+        signedOut: serverPhone ? false : signedOut,
+      };
+      storeReady = true;
+      persistLocal();
+      emit();
+    } catch (error) {
+      // Slow / flaky network: keep cart, auth, and last good snapshot.
+      console.error(error);
+      storeReady = true;
+      emit();
+    } finally {
+      refreshing = null;
+    }
+  })();
+  return refreshing;
+}
+
+function mergeOrders(server: Order[], myOrderIds: string[], local: Order[]) {
+  const byId = new Map<string, Order>();
+  for (const o of server) byId.set(o.id, o);
+  for (const o of local) {
+    if (myOrderIds.includes(o.id) && !byId.has(o.id)) byId.set(o.id, o);
   }
+  return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt || b.number - a.number);
 }
 
 export function bootStore() {
@@ -109,7 +146,7 @@ export function bootStore() {
     cart: (saved.cart ?? []).map(normalizeLine),
   };
   void refreshShop();
-  poll = setInterval(() => void refreshShop(), 4000);
+  poll = setInterval(() => void refreshShop(), POLL_MS);
 }
 
 export function teardownStore() {

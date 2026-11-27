@@ -107,7 +107,7 @@ async function startCustomerSession(user: {
 }) {
   const { customerAuth } = await import("@/data/session");
   const session = await customerAuth();
-  await session.clear();
+  // Update in place — clearing first can race with checkout/payment refreshes and drop the shopper.
   await session.update({
     kind: "customer",
     phone: user.phone,
@@ -141,6 +141,14 @@ export const registerCustomerFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const { registerCustomer } = await import("@/data/repo");
     return startCustomerSession(await registerCustomer(data));
+  });
+
+/** Name + phone only — used for checkout and the simple sign-in page. */
+export const identifyCustomerFn = createServerFn({ method: "POST" })
+  .validator(z.object({ name: z.string().min(2).max(80), phone: z.string().min(10).max(15) }))
+  .handler(async ({ data }) => {
+    const { identifyCustomer } = await import("@/data/repo");
+    return startCustomerSession(await identifyCustomer(data));
   });
 
 export const changeCustomerPasswordFn = createServerFn({ method: "POST" })
@@ -302,6 +310,33 @@ export const updateOutletFn = createServerFn({ method: "POST" })
     const { updateOutlet } = await import("@/data/repo");
     await updateOutlet(await staffActor(), data.id, data.patch as Partial<Outlet>);
     return { ok: true };
+  });
+
+export const createOutletFn = createServerFn({ method: "POST" })
+  .validator(
+    z.object({
+      short: z.string().min(1).max(40),
+      address: z.string().min(3).max(200),
+      hours: z.string().max(80).optional(),
+      phone: z.string().max(15).optional(),
+      openHour: z.number().min(0).max(23).optional(),
+      closeHour: z.number().min(1).max(24).optional(),
+      mapUrl: z.string().max(500).optional(),
+      minutesPerOrder: z.number().min(1).max(120).optional(),
+    }),
+  )
+  .handler(async ({ data }) => {
+    const { createOutlet } = await import("@/data/repo");
+    const { hours, phone, openHour, closeHour, mapUrl, minutesPerOrder, ...rest } = data;
+    return createOutlet(await staffActor(), {
+      ...rest,
+      ...(hours !== undefined ? { hours } : {}),
+      ...(phone !== undefined ? { phone } : {}),
+      ...(openHour !== undefined ? { openHour } : {}),
+      ...(closeHour !== undefined ? { closeHour } : {}),
+      ...(mapUrl !== undefined ? { mapUrl } : {}),
+      ...(minutesPerOrder !== undefined ? { minutesPerOrder } : {}),
+    });
   });
 
 export const upsertMenuItemFn = createServerFn({ method: "POST" })
