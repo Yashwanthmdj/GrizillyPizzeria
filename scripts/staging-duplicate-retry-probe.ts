@@ -53,7 +53,8 @@ const cart = [
 ];
 
 const base = {
-  payment: "counter" as const,
+  payment: "online" as const,
+  awaitPayment: true,
   name: "Dup Retry",
   cart,
   outletId: "o1",

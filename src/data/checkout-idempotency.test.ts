@@ -50,7 +50,8 @@ describe("checkout idempotency", () => {
     return {
       auth,
       input: {
-        payment: "counter" as const,
+        payment: "online" as const,
+        awaitPayment: true,
         name: "Idem Guest",
         cart: [
           {

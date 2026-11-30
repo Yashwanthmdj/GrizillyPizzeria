@@ -294,7 +294,7 @@ const cartLineSchema = z.object({
 export const placeOrderFn = createServerFn({ method: "POST" })
   .validator(
     z.object({
-      payment: z.enum(["online", "counter"]),
+      payment: z.literal("online"),
       name: z.string(),
       notes: z.string().optional(),
       scheduledFor: z.number().optional(),
@@ -426,6 +426,15 @@ export const setMenuAvailabilityFn = createServerFn({ method: "POST" })
     const { getSyncVersion } = await import("@/data/sync-bus");
     const item = await setMenuAvailability(await staffActor(), data.itemId, data.outletId, data.available);
     return { item, syncVersion: getSyncVersion() };
+  });
+
+export const deleteOrderFn = createServerFn({ method: "POST" })
+  .validator(z.object({ id: z.string().min(1) }))
+  .handler(async ({ data }) => {
+    const { deleteOrder } = await import("@/data/repo");
+    const { getSyncVersion } = await import("@/data/sync-bus");
+    const result = await deleteOrder(await staffActor(), data.id);
+    return { ...result, syncVersion: getSyncVersion() };
   });
 
 export const deleteMenuItemFn = createServerFn({ method: "POST" })

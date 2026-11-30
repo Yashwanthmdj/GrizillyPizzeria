@@ -136,8 +136,26 @@ export function advanceSyncVersion(v: number) {
   if (v > syncVersion) syncVersion = v;
 }
 
+const removedOrderIds = new Set<string>();
+
+export function restoreRemovedOrder(id: string) {
+  removedOrderIds.delete(id);
+}
+
+export function removeLocalOrder(id: string) {
+  removedOrderIds.add(id);
+  db = { ...db, orders: db.orders.filter((o) => o.id !== id) };
+  if (session.myOrders.includes(id)) {
+    session = { ...session, myOrders: session.myOrders.filter((orderId) => orderId !== id) };
+    persistLocal();
+    emitSession();
+  }
+  emitOrders();
+}
+
 /** Merge a just-placed / mutated order into the local snapshot. */
 export function upsertLocalOrder(order: Order) {
+  if (removedOrderIds.has(order.id)) return;
   const existing = db.orders.find((o) => o.id === order.id);
   const next = existing ? preferOrder(existing, order) : order;
   db = {
@@ -186,7 +204,10 @@ function applySyncEvent(event: SyncEvent) {
   if (event.v <= syncVersion) return;
   switch (event.kind) {
     case "order":
-      upsertLocalOrder(event.order);
+      if (!removedOrderIds.has(event.order.id)) upsertLocalOrder(event.order);
+      break;
+    case "order.delete":
+      removeLocalOrder(event.id);
       break;
     case "menu":
       upsertLocalMenuItem(event.item);
@@ -237,14 +258,16 @@ function applySyncEvent(event: SyncEvent) {
 
 function mergeOrders(server: Order[], myOrderIds: string[], local: Order[]) {
   const byId = new Map<string, Order>();
-  for (const o of server) byId.set(o.id, o);
+  for (const o of server) {
+    if (!removedOrderIds.has(o.id)) byId.set(o.id, o);
+  }
   for (const o of local) {
     if (o.pendingSync) {
       const serverOrder = byId.get(o.id);
       byId.set(o.id, serverOrder ? preferOrder(o, serverOrder) : o);
       continue;
     }
-    if (myOrderIds.includes(o.id) && !byId.has(o.id)) byId.set(o.id, o);
+    if (myOrderIds.includes(o.id) && !byId.has(o.id) && !removedOrderIds.has(o.id)) byId.set(o.id, o);
   }
   return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt || b.number - a.number);
 }

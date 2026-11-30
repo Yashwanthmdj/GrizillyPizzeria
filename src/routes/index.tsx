@@ -67,8 +67,8 @@ function ReadyNotice({
           <p className="font-display text-2xl font-bold sm:text-3xl">Your order is ready</p>
           <p className="text-sm text-cocoa/80">
             {orders.length === 1
-              ? `Order #${orders[0]?.number} is at the counter.`
-              : `${orders.length} orders are at the counter.`}
+              ? `Order #${orders[0]?.number} is ready for pickup.`
+              : `${orders.length} orders are ready for pickup.`}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -322,11 +322,11 @@ function Home() {
           <ol className="mt-10 grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
             {[
               { icon: MapPin, t: "Choose outlet", d: "Pick the den nearest you." },
-              { icon: ShoppingBag, t: "Order", d: "Build your box, pay online or at the counter." },
+              { icon: ShoppingBag, t: "Order", d: "Build your box and pay online." },
               {
                 icon: QrCode,
                 t: "Collect",
-                d: "When the kitchen marks it ready, online orders get a QR. Counter orders use the number.",
+                d: "When the kitchen marks it ready, show your QR and collect.",
               },
               { icon: Smile, t: "Enjoy", d: "Eat. Earn points. Repeat." },
             ].map((x, i) => (

@@ -31,8 +31,8 @@ export const Route = createFileRoute("/terms")({
       <h2>Your account</h2>
       <p>
         A phone number, email and username can be registered once. You are responsible for keeping
-        the password private. Online orders are sent to the kitchen only after Razorpay confirms the
-        payment. Counter orders are paid when you collect, by telling the counter your order number.
+        the password private. Orders are sent to the kitchen only after Razorpay confirms the
+        payment.
       </p>
       <h2>Food and the kitchen</h2>
       <p>

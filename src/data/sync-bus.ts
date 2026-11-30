@@ -15,6 +15,7 @@ import type {
 
 export type SyncEvent =
   | { v: number; at: number; kind: "order"; order: Order }
+  | { v: number; at: number; kind: "order.delete"; id: string; outletId: string; phone: string }
   | { v: number; at: number; kind: "menu"; item: MenuItem }
   | { v: number; at: number; kind: "menu.delete"; id: string }
   | { v: number; at: number; kind: "outlet"; outlet: Outlet }
@@ -116,6 +117,11 @@ export function filterSyncEvents(events: SyncEvent[], audience: SyncAudience): S
         if (role === "owner") return true;
         if (role === "kitchen") return !audience.outletId || event.order.outletId === audience.outletId;
         if (role === "customer") return !!audience.phone && event.order.phone === audience.phone;
+        return false;
+      case "order.delete":
+        if (role === "owner") return true;
+        if (role === "kitchen") return !audience.outletId || event.outletId === audience.outletId;
+        if (role === "customer") return !!audience.phone && event.phone === audience.phone;
         return false;
       case "worker":
         if (role === "owner") return true;

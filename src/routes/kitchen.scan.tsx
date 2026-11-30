@@ -128,7 +128,7 @@ function Scan() {
               <>
                 <p className="mt-2 text-lg">
                   {result.order.customerName} · {result.order.status} ·{" "}
-                  {result.order.payment === "online" ? "Paid online" : "Collect payment at counter"}
+                  {result.order.paid ? "Paid online" : "Payment pending"}
                 </p>
                 <ul className="mt-3 space-y-1 text-lg">
                   {result.order.lines.map((l) => (

@@ -86,6 +86,69 @@ describe("analytics", () => {
     expect(result.revenue).toBe(600);
     expect(result.orders).toBe(3);
     expect(result.completed).toBe(3);
+    expect(result.online).toBe(3);
+    expect(result.onlineAmount).toBe(600);
+    expect(result.offline).toBe(0);
+  });
+
+  it("counts a repeated checkout once and keeps offline payments separate", () => {
+    const now = new Date("2026-10-30T18:00:00+05:30").getTime();
+    const online = order({
+      id: "paid-online",
+      number: 10,
+      total: 200,
+      status: "Collected",
+      createdAt: now,
+      payment: "online",
+      paid: true,
+      checkoutKey: "chk_same_attempt",
+    });
+    const duplicate = order({
+      id: "paid-online-retry",
+      number: 11,
+      total: 200,
+      status: "Collected",
+      createdAt: now + 1000,
+      payment: "online",
+      paid: true,
+      checkoutKey: "chk_same_attempt",
+    });
+    const offline = order({
+      id: "paid-counter",
+      number: 12,
+      total: 150,
+      status: "Collected",
+      createdAt: now,
+      payment: "counter",
+      paid: true,
+    });
+    const result = buildAnalytics({
+      orders: [online, duplicate, offline],
+      menu,
+      outlets,
+      outletId: "all",
+      period: "today",
+      now,
+    });
+    expect(result.online).toBe(1);
+    expect(result.onlineAmount).toBe(200);
+    expect(result.offline).toBe(1);
+    expect(result.offlineAmount).toBe(150);
+    expect(result.exportRows[0]?.slice(0, 4)).toEqual(["number", "name", "phone", "outlet"]);
+    expect(result.exportRows).toHaveLength(3);
+    expect(result.exportRows.slice(1).map((row) => row[1])).toEqual(["A", "A"]);
+    expect(result.exportRows.some((row) => row[7]?.includes("1× Margherita"))).toBe(true);
+    expect(result.exportRows[0]).not.toContain("status");
+    expect(result.exportRows[0]).not.toContain("promised");
+    expect(result.dailyPayments).toEqual([
+      {
+        date: "30 Oct 2026",
+        onlineCount: 1,
+        onlineAmount: 200,
+        offlineCount: 1,
+        offlineAmount: 150,
+      },
+    ]);
   });
 
   it("fills a year with labelled sample history when real data is thin", () => {
@@ -101,5 +164,7 @@ describe("analytics", () => {
     expect(result.notice).toMatch(/SAMPLE/);
     expect(result.revenue).toBeGreaterThan(0);
     expect(result.revenueSeries.length).toBe(12);
+    expect(result.exportRows).toHaveLength(1);
+    expect(result.exportRows[0]).toContain("name");
   });
 });

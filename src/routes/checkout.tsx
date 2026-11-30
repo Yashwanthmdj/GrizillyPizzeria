@@ -1,6 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { AnimatePresence, motion } from "framer-motion";
-import { Check, Loader2, Store, Wallet, X } from "lucide-react";
+import { Check, Loader2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,6 @@ import {
   clearCoupon,
   confirmRazorpayPayment,
   identifyCustomer,
-  placeOrder,
   selectOutlet,
   setRedeem,
   startRazorpayCheckout,
@@ -23,19 +22,18 @@ import { phoneIssue } from "@/lib/customer-auth";
 import { openRazorpayCheckout } from "@/components/shop/razorpay-checkout";
 import { billOptions, cartSubtotal, computeBill, inr, validateCoupon } from "@/services/pricing";
 import { canOrder } from "@/services/outlet-status";
-import type { PaymentMethod } from "@/services/types";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/checkout")({
   head: () =>
     seo(
       "Checkout · Grizzly Pizzeria",
-      "Choose an outlet, sign in and pay for your Grizzly Pizzeria order.",
+      "Choose an outlet, sign in and pay online for your Grizzly Pizzeria order.",
     ),
   component: Checkout,
 });
 
-const STEPS = ["Pickup", "Details", "Payment"];
+const STEPS = ["Pickup", "Pay"];
 
 function Checkout() {
   const db = useDB();
@@ -47,7 +45,6 @@ function Checkout() {
   const [phone, setPhone] = useState(s.phone ?? "");
   const [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState("");
-  const [payment, setPayment] = useState<PaymentMethod>("online");
   const [payPhase, setPayPhase] = useState<"idle" | "processing" | "failed" | "cancelled">("idle");
   const [payError, setPayError] = useState("");
   const paying = useRef(false);
@@ -93,27 +90,6 @@ function Checkout() {
       return;
     }
     await identifyCustomer({ name: trimmed, phone });
-  }
-
-  async function finishCounter() {
-    if (paying.current) return;
-    paying.current = true;
-    setBusy(true);
-    try {
-      await ensureIdentity();
-      const o = await placeOrder({
-        payment: "counter",
-        name: name.trim(),
-        notes: notes || undefined,
-      });
-      toast.success(`Order #${o.number} placed!`);
-      nav({ to: "/order/$id", params: { id: o.id } });
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      paying.current = false;
-      setBusy(false);
-    }
   }
 
   async function payOnline() {
@@ -196,11 +172,11 @@ function Checkout() {
     <ShopLayout>
       <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-10">
         <h1 className="text-3xl font-bold sm:text-5xl">Checkout</h1>
-        <div className="mt-6" aria-label={`Step ${step + 1} of 3`}>
+        <div className="mt-6" aria-label={`Step ${step + 1} of 2`}>
           <div className="h-2 overflow-hidden rounded-full bg-muted">
             <motion.div
               className="h-full rounded-full bg-primary"
-              animate={{ width: `${((step + 1) / 3) * 100}%` }}
+              animate={{ width: `${((step + 1) / 2) * 100}%` }}
               transition={{ ease: EASE, duration: 0.5 }}
             />
           </div>
@@ -275,7 +251,7 @@ function Checkout() {
                 )}
                 {step === 1 && (
                   <div className="space-y-4">
-                    <h2 className="text-2xl font-bold">Your details</h2>
+                    <h2 className="text-2xl font-bold">Pay online</h2>
                     <p className="text-sm text-muted-foreground">
                       Name and phone only — we save them so you can track orders and visits.
                     </p>
@@ -310,50 +286,6 @@ function Checkout() {
                         className={cn(inputCls, "h-auto py-2")}
                       />
                     </Field>
-                    <div className="flex flex-col-reverse gap-2 sm:flex-row">
-                      <Button variant="outline" className="w-full sm:w-auto" onClick={() => setStep(0)}>
-                        Back
-                      </Button>
-                      <Button
-                        size="lg"
-                        className="w-full sm:w-auto"
-                        disabled={!detailsReady || busy}
-                        onClick={async () => {
-                          setBusy(true);
-                          try {
-                            await ensureIdentity();
-                            setStep(2);
-                          } catch (e) {
-                            toast.error((e as Error).message);
-                          } finally {
-                            setBusy(false);
-                          }
-                        }}
-                      >
-                        Continue
-                      </Button>
-                    </div>
-                  </div>
-                )}
-                {step === 2 && (
-                  <div className="space-y-5">
-                    <h2 className="text-2xl font-bold">How do you want to pay?</h2>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <PayOpt
-                        on={payment === "online"}
-                        onClick={() => setPayment("online")}
-                        icon={<Wallet />}
-                        t="Pay online"
-                        d="UPI, card or netbanking. QR appears when the kitchen marks it ready."
-                      />
-                      <PayOpt
-                        on={payment === "counter"}
-                        onClick={() => setPayment("counter")}
-                        icon={<Store />}
-                        t="Pay at counter"
-                        d="Pay when you collect. No QR."
-                      />
-                    </div>
                     <section className="rounded-2xl bg-muted p-4">
                       <p className="font-semibold">
                         Use your points ·{" "}
@@ -375,18 +307,21 @@ function Checkout() {
                         ))}
                       </div>
                     </section>
+                    <p className="text-sm text-muted-foreground">
+                      UPI, card or netbanking. The kitchen starts after payment is confirmed, and your
+                      pickup QR appears when the order is ready.
+                    </p>
                     <div className="flex flex-col-reverse gap-2 sm:flex-row">
-                      <Button variant="outline" className="w-full sm:w-auto" onClick={() => setStep(1)}>
+                      <Button variant="outline" className="w-full sm:w-auto" onClick={() => setStep(0)}>
                         Back
                       </Button>
                       <Button
                         size="lg"
                         className="flex-1"
-                        disabled={busy || short > 0}
-                        onClick={() => (payment === "online" ? void payOnline() : finishCounter())}
+                        disabled={!detailsReady || busy || short > 0}
+                        onClick={() => void payOnline()}
                       >
-                        {busy && <Loader2 className="animate-spin" />}{" "}
-                        {payment === "online" ? `Pay ${inr(bill.total)}` : "Place order"}
+                        {busy && <Loader2 className="animate-spin" />} Pay {inr(bill.total)}
                       </Button>
                     </div>
                   </div>
@@ -501,39 +436,6 @@ function Chip({
     </button>
   );
 }
-function PayOpt({
-  on,
-  onClick,
-  icon,
-  t,
-  d,
-}: {
-  on: boolean;
-  onClick: () => void;
-  icon: React.ReactNode;
-  t: string;
-  d: string;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      aria-pressed={on}
-      className={cn(
-        "flex gap-3 rounded-2xl border-2 p-4 text-left transition",
-        on ? "border-primary bg-accent" : "border-border hover:border-primary/40",
-      )}
-    >
-      <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground">
-        {icon}
-      </span>
-      <span>
-        <b className="block">{t}</b>
-        <span className="text-sm text-muted-foreground">{d}</span>
-      </span>
-    </button>
-  );
-}
-
 function PayState({
   phase,
   error,

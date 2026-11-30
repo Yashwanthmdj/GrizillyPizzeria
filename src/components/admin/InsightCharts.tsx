@@ -82,7 +82,7 @@ export default function InsightCharts({ data }: { data: Analytics }) {
           </PieChart>
         </ResponsiveContainer>
       </ChartCard>
-      <ChartCard title="Payment method">
+      <ChartCard title="Payment amounts">
         <ResponsiveContainer width="100%" height={220}>
           <PieChart>
             <Pie data={data.payments} dataKey="value" nameKey="name" outerRadius={80}>

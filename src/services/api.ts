@@ -18,6 +18,7 @@ import {
   setMarketingConsentFn,
   deleteCouponFn,
   deleteMenuItemFn,
+  deleteOrderFn,
   getAnalyticsFn,
   getShopFn,
   loadProductFn,
@@ -62,6 +63,8 @@ import {
   setSession,
   upsertLocalAttendance,
   upsertLocalMenuItem,
+  removeLocalOrder,
+  restoreRemovedOrder,
   upsertLocalOrder,
   upsertLocalOutlet,
   upsertLocalWorker,
@@ -75,7 +78,6 @@ import type {
   Order,
   OrderStatus,
   Outlet,
-  PaymentMethod,
   ShopSettings,
 } from "./types";
 import type { Period } from "./analytics";
@@ -354,7 +356,7 @@ function newCheckoutAttemptKey() {
 }
 
 export async function placeOrder(input: {
-  payment: PaymentMethod;
+  payment: "online";
   name: string;
   notes?: string | undefined;
   scheduledFor?: number | undefined;
@@ -425,6 +427,23 @@ export async function reorder(orderId: string) {
     added += 1;
   }
   return { added, skipped };
+}
+
+export async function deleteOrder(id: string) {
+  return singleFlight(`order-delete:${id}`, async () => {
+    const prev = getDB().orders.find((o) => o.id === id);
+    if (!prev) throw new Error("Order not found.");
+    removeLocalOrder(id);
+    try {
+      const result = await deleteOrderFn({ data: { id } });
+      advanceSyncVersion(result.syncVersion);
+      return result;
+    } catch (error) {
+      restoreRemovedOrder(id);
+      upsertLocalOrder(prev);
+      throw error;
+    }
+  });
 }
 
 export async function setOrderStatus(id: string, status: OrderStatus, reason?: string) {

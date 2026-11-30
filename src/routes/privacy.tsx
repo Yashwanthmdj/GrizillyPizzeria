@@ -19,7 +19,7 @@ export const Route = createFileRoute("/privacy")({
       <p>
         When you register we store your name, username, email, phone number and a one-way hash of
         your password. We never store the password itself. An order stores the outlet, the items,
-        the bill, and whether you pay online or at the counter. Messages you send from the contact
+        the bill, and the online payment. Messages you send from the contact
         form are kept so we can reply. Loyalty points are tied to your phone number.
       </p>
       <p>

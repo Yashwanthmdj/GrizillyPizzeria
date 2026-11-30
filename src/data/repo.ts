@@ -1022,15 +1022,15 @@ export async function grantOrderBenefits(order: Order, extra?: Partial<Order>) {
 }
 
 export async function placeOrder(auth: AuthSession | null, input: PlaceInput) {
-  if (input.payment === "online" && !input.awaitPayment) {
+  if (input.payment !== "online") {
+    throw new Error("Pay at the counter is closed. Pay online to place this order.");
+  }
+  if (!input.awaitPayment) {
     throw new Error("Online orders are confirmed only after Razorpay verifies the payment.");
   }
   const phone = auth?.kind === "customer" ? auth.phone : undefined;
   if (!phone) throw new Error("Sign in to place an order.");
   if (!input.outletId || !input.cart.length) throw new Error("Missing outlet or cart.");
-  if (input.payment === "online" && !input.awaitPayment) {
-    throw new Error("Online orders are confirmed only after Razorpay verifies the payment.");
-  }
 
   // Heavy catalog reads happen outside the write lock to cut contention under concurrency.
   const [outlets, menu, coupons, settings, loyalty, customer] = await Promise.all([
@@ -1183,9 +1183,9 @@ export async function placeOrderUnlocked(
     phone,
     lines,
     ...bill,
-    payment: input.payment,
+    payment: "online",
     paid: false,
-    paymentStatus: input.payment === "counter" ? "UNPAID" : "PENDING",
+    paymentStatus: "PENDING",
     status: "Placed",
     history: [{ status: "Placed", at: now }],
     createdAt: now,
@@ -1207,17 +1207,7 @@ export async function placeOrderUnlocked(
     throw error;
   }
   await setMeta("nextNumber", String(number + 1));
-  await stamp(
-    order.customerName,
-    "order.place",
-    `#${order.number} placed (${input.payment}${input.payment === "online" ? ", unpaid" : ""})`,
-  );
-  if (input.payment === "counter") {
-    const saved = await grantOrderBenefits(order);
-    const { recordCounterPayment } = await import("./payments");
-    await recordCounterPayment(saved);
-    return saved;
-  }
+  await stamp(order.customerName, "order.place", `#${order.number} placed (online, unpaid)`);
   return order;
 }
 
@@ -1638,6 +1628,21 @@ export async function setMenuAvailability(
   const slim = slimMenuItem(next);
   publishSync({ kind: "menu", item: slim });
   return slim;
+}
+
+export async function deleteOrder(auth: AuthSession | null, id: string) {
+  requireOwner(auth);
+  const current = await getOrderById(id);
+  if (!current) throw new Error("Order not found.");
+  await exec("DELETE FROM orders WHERE id = ?", [id]);
+  await stamp(auth?.staffName ?? "Owner", "order.delete", `#${current.number} ${current.customerName}`);
+  publishSync({
+    kind: "order.delete",
+    id: current.id,
+    outletId: current.outletId,
+    phone: current.phone,
+  });
+  return { id: current.id };
 }
 
 export async function deleteMenuItem(auth: AuthSession | null, id: string) {

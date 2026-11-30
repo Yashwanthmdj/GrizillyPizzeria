@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { StoreGate, fieldCls } from "@/components/admin/ui";
-import { markCounterCollected, setOrderStatus } from "@/services/api";
+import { deleteOrder, setOrderStatus } from "@/services/api";
 import { paymentCaption } from "@/services/payment-status";
 import { nextStatuses } from "@/services/orders";
 import { inr } from "@/services/pricing";
@@ -23,10 +23,10 @@ function OrdersAdmin() {
   const [q, setQ] = useState("");
   const [outlet, setOutlet] = useState("all");
   const [status, setStatus] = useState("all");
-  const [payment, setPayment] = useState("all");
   const [day, setDay] = useState("");
   const [open, setOpen] = useState<Order | null>(null);
   const [reason, setReason] = useState("Out of ingredients");
+  const [removing, setRemoving] = useState<string | null>(null);
 
   const rows = useMemo(() => {
     return db.orders.filter((order) => {
@@ -34,13 +34,29 @@ function OrdersAdmin() {
       if (q && !hay.includes(q.toLowerCase().trim())) return false;
       if (outlet !== "all" && order.outletId !== outlet) return false;
       if (status !== "all" && order.status !== status) return false;
-      if (payment !== "all" && order.payment !== payment) return false;
       if (day && new Date(order.createdAt).toISOString().slice(0, 10) !== day) return false;
       return true;
     }).sort((a, b) => b.createdAt - a.createdAt || b.number - a.number);
-  }, [db.orders, q, outlet, status, payment, day]);
+  }, [db.orders, q, outlet, status, day]);
 
   const current = open ? (db.orders.find((o) => o.id === open.id) ?? open) : null;
+
+  async function remove(order: Order) {
+    const ok = window.confirm(
+      `Delete order #${order.number} for ${order.customerName}? This cannot be undone.`,
+    );
+    if (!ok) return;
+    setRemoving(order.id);
+    try {
+      await deleteOrder(order.id);
+      if (open?.id === order.id) setOpen(null);
+      toast.success(`Order #${order.number} deleted`);
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      setRemoving(null);
+    }
+  }
 
   async function move(order: Order, next: OrderStatus) {
     try {
@@ -55,7 +71,7 @@ function OrdersAdmin() {
     <div>
       <h1 className="text-4xl">Orders</h1>
       <p className="mt-1 text-sm text-muted-foreground">
-        Every order stays on this list, including collected and rejected ones.
+        Every order is listed here, including collected and rejected ones. Delete removes it from the kitchen and this list.
       </p>
       <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
         <input
@@ -89,16 +105,6 @@ function OrdersAdmin() {
             <option key={s}>{s}</option>
           ))}
         </select>
-        <select
-          value={payment}
-          onChange={(e) => setPayment(e.target.value)}
-          aria-label="Payment"
-          className={fieldCls}
-        >
-          <option value="all">All payments</option>
-          <option value="online">Online</option>
-          <option value="counter">Pay at counter</option>
-        </select>
         <input
           type="date"
           value={day}
@@ -123,6 +129,7 @@ function OrdersAdmin() {
                 <th>Status</th>
                 <th>Payment</th>
                 <th>Total</th>
+                <th className="px-4"> </th>
               </tr>
             </thead>
             <tbody>
@@ -146,8 +153,19 @@ function OrdersAdmin() {
                   </td>
                   <td>{db.outlets.find((o) => o.id === order.outletId)?.short}</td>
                   <td>{order.status}</td>
-                  <td>{order.payment === "online" ? "Online" : "Counter"}</td>
+                  <td>{paymentCaption(order)}</td>
                   <td>{inr(order.total)}</td>
+                  <td className="px-4">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-8 rounded-full px-3 text-xs"
+                      disabled={removing === order.id}
+                      onClick={() => remove(order)}
+                    >
+                      {removing === order.id ? "Deleting…" : "Delete"}
+                    </Button>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -197,33 +215,20 @@ function OrdersAdmin() {
               ))}
             </ol>
             <p className="mt-4 text-sm">Payment: {paymentCaption(current)}</p>
-            {current.payment === "counter" && !current.paid && (
-              <Button
-                className="mt-3"
-                onClick={async () => {
-                  try {
-                    await markCounterCollected(current.id);
-                    toast.success(`#${current.number} marked collected`);
-                  } catch (error) {
-                    toast.error((error as Error).message);
-                  }
-                }}
-              >
-                Mark payment collected
-              </Button>
-            )}
-            <p className="text-sm">
-              QR:{" "}
-              {current.payment !== "online"
-                ? "No QR (counter order)"
-                : current.qrUsed
-                  ? "Used"
-                  : "Not used yet"}
-            </p>
+            <p className="text-sm">QR: {current.qrUsed ? "Used" : current.qrToken ? "Ready" : "Not issued yet"}</p>
             <p className="text-sm">
               Points used {current.pointsUsed} · earned {current.pointsEarned}
             </p>
             {current.rejectReason && <p className="mt-2 text-sm">Reason: {current.rejectReason}</p>}
+            <Button
+              type="button"
+              variant="outline"
+              className="mt-5"
+              disabled={removing === current.id}
+              onClick={() => remove(current)}
+            >
+              {removing === current.id ? "Deleting…" : "Delete order"}
+            </Button>
             {nextStatuses(current.status).length > 0 && (
               <div className="mt-5 space-y-2">
                 <label className="block text-sm font-semibold">

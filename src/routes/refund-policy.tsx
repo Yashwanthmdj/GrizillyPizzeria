@@ -7,7 +7,7 @@ export const Route = createFileRoute("/refund-policy")({
   head: () =>
     seo(
       "Refunds · Grizzly Pizzeria",
-      "When Grizzly Pizzeria refunds an online payment, and when a counter order is not charged.",
+      "When Grizzly Pizzeria refunds an online payment.",
       "/refund-policy",
     ),
   component: RefundPage,
@@ -24,11 +24,6 @@ function RefundPage() {
         not charged a completed payment. If the kitchen rejects an order that was already paid
         online, or cannot fulfil it, the amount is refunded to the same method. Banks usually show
         that refund in 3–5 working days. We do not refund to a different account.
-      </p>
-      <h2>Counter payments</h2>
-      <p>
-        Pay-at-counter orders are not taken until you collect the food. If the order is rejected
-        before you pay, there is nothing to refund.
       </p>
       <h2>After you collect</h2>
       <p>

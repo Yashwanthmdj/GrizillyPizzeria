@@ -35,7 +35,7 @@ const MSG: Record<OrderStatus, (o: Order) => string> = {
   Accepted: (o) => `✅ Order #${o.number} accepted. The ovens are warming up.`,
   Preparing: () => `🔥 Your pizza is in the oven. Smells illegal.`,
   Ready: (o) =>
-    `🍕 Order #${o.number} is READY! ${o.payment === "online" ? "Show your QR" : "Pay at the counter"} to collect.`,
+    `🍕 Order #${o.number} is READY! Show your QR to collect.`,
   Collected: (o) => `🎉 Enjoy! You earned ${o.pointsEarned} points.`,
   Rejected: (o) => `😔 Sorry, order #${o.number} couldn't be accepted: ${o.rejectReason ?? ""}`,
 };
@@ -150,7 +150,7 @@ function OrderPage() {
             : live
               ? o.status === "Ready"
                 ? showQr
-                  ? "Ready now — show your QR at the counter"
+                  ? "Ready now — show your QR to collect"
                   : "Ready now — tell them your order number"
                 : `Order will be ready in ${readyIn} min`
               : `Status: ${o.status}`
@@ -189,7 +189,7 @@ function OrderPage() {
                 {l.lineStatus === "ready"
                   ? showQr
                     ? "Ready — show QR"
-                    : "Ready — pay at counter"
+                    : "Ready"
                   : l.lineStatus === "collected"
                     ? "Handed over"
                     : l.lineStatus}
@@ -202,7 +202,7 @@ function OrderPage() {
             {showQr ? (
               <>
                 <p className="text-sm font-bold uppercase tracking-widest text-primary-deep">
-                  Show this at the counter
+                  Show this to collect
                 </p>
                 <div className="mx-auto mt-4 w-full max-w-[240px] rounded-2xl bg-card p-4">
                   <QRCodeSVG
@@ -256,8 +256,8 @@ function OrderPage() {
             ) : (
               <div className="py-10">
                 <p className="font-display text-5xl">#{o.number}</p>
-                <p className="mt-3 text-lg font-semibold">Pay at the counter when you collect.</p>
-                <p className="text-sm">Just tell them your order number.</p>
+                <p className="mt-3 text-lg font-semibold">Tell the kitchen your order number.</p>
+                <p className="text-sm">They will hand this order over when it is ready.</p>
               </div>
             )}
           </div>

@@ -8,17 +8,27 @@ import { VegDot } from "@/components/brand";
 import { SyncBadge } from "@/components/staff/SyncBadge";
 import { useKitchenOutletId } from "@/components/staff/StaffShell";
 import { useDB } from "@/services/store";
-import { markCounterCollected, setLineReady, setOrderStatus, updateOutlet } from "@/services/api";
+import { setLineReady, setOrderStatus, updateOutlet } from "@/services/api";
 import { inr } from "@/services/pricing";
 import { canOrder, isOpenNow } from "@/services/outlet-status";
 import { paymentCaption } from "@/services/payment-status";
 import { clockedInCount, liveQueue, minutesPerOrder, waitForOrder } from "@/services/wait";
-import type { Order, OrderStatus } from "@/services/types";
+import type { Category, Order, OrderStatus } from "@/services/types";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/kitchen/")({ component: Board });
 
 const REASONS = ["Out of ingredients", "Kitchen overloaded", "Closing soon", "Suspicious order"];
+
+function dishTitle(name: string, category?: Category) {
+  const clean = name.trim();
+  if (category === "Pizzas" && !/pizza/i.test(clean)) return `${clean} Pizza`;
+  if (category === "Folds" && !/fold/i.test(clean)) return `${clean} Fold`;
+  if (category === "Dips" && !/dip/i.test(clean)) return `${clean} Dip`;
+  if (category === "Fries" && !/fries/i.test(clean)) return `${clean} Fries`;
+  if (category === "Garlic Bread" && !/garlic/i.test(clean)) return `${clean} Garlic Bread`;
+  return clean;
+}
 
 function beep() {
   try {
@@ -192,6 +202,7 @@ function Board() {
 }
 
 function EarlierOrders({ orders }: { orders: Order[] }) {
+  const menu = useDB().menu;
   const [q, setQ] = useState("");
   const needle = q.trim().toLowerCase();
   const rows = needle
@@ -226,7 +237,13 @@ function EarlierOrders({ orders }: { orders: Order[] }) {
                 {o.customerName} · {o.phone} · {new Date(o.createdAt).toLocaleString("en-IN")}
               </p>
               <p className="mt-1 text-sm">
-                {o.lines.map((l) => `${l.qty}× ${l.name}`).join(", ")} · {inr(o.total)} · {paymentCaption(o)}
+                {o.lines
+                  .map((l) => {
+                    const item = menu.find((m) => m.id === l.itemId);
+                    return `${l.qty}× ${dishTitle(l.name, item?.category)}`;
+                  })
+                  .join(", ")}{" "}
+                · {inr(o.total)} · {paymentCaption(o)}
               </p>
               {o.rejectReason && <p className="mt-1 text-sm">Reason: {o.rejectReason}</p>}
             </li>
@@ -250,6 +267,7 @@ function OrderCard({
   slot: number;
   readyIn: number;
 }) {
+  const menu = useDB().menu;
   const [rejecting, setRejecting] = useState(false);
   const mins = Math.floor((now - o.createdAt) / 6e4);
   const busy = !!o.pendingSync;
@@ -296,57 +314,64 @@ function OrderCard({
           <span
             className={cn(
               "inline-block rounded-full px-2.5 py-1 text-xs font-bold",
-              o.payment === "online"
+              o.paid
                 ? "bg-success text-success-foreground"
                 : "bg-warning text-warning-foreground",
             )}
           >
-            {o.payment === "online" ? (o.paid ? "PAID ONLINE" : "PAYMENT PENDING") : o.paid ? "PAID AT COUNTER" : "PAY AT COUNTER"}
+            {o.paid ? "PAID" : "PAYMENT PENDING"}
           </span>
           <p className="mt-1 text-sm font-bold text-muted-foreground">{o.status}</p>
         </div>
       </div>
-      <ul className="mt-3 space-y-1.5 border-t pt-3">
-        {o.lines.map((l) => (
-          <li key={l.lineId || l.key} className="text-base">
-            <span className="flex items-center gap-2 font-semibold">
-              <VegDot veg={l.veg} />
-              <span className="flex-1">
-                {l.qty}× {l.name}
-                {l.size ? ` (${l.size})` : ""}
-              </span>
-              <span
-                className={cn(
-                  "rounded-full px-2 py-0.5 text-[10px] font-bold uppercase",
-                  l.lineStatus === "ready"
-                    ? "bg-success text-success-foreground"
-                    : l.lineStatus === "collected"
-                      ? "bg-muted text-muted-foreground"
-                      : "bg-warning/80 text-warning-foreground",
-                )}
-              >
-                {l.lineStatus}
-              </span>
-            </span>
-            {l.toppings.length > 0 && (
-              <span className="ml-6 block text-sm text-muted-foreground">
-                + {l.toppings.join(", ")}
-              </span>
-            )}
-            {l.note && <span className="ml-6 block text-sm text-warning">“{l.note}”</span>}
-            {l.lineStatus !== "collected" && l.lineStatus !== "ready" && o.status !== "Placed" && (
-              <Button
-                size="sm"
-                variant="secondary"
-                className="mt-1 ml-6"
-                disabled={busy}
-                onClick={() => void setLineReady(o.id, l.lineId)}
-              >
-                Mark ready
-              </Button>
-            )}
-          </li>
-        ))}
+      <ul className="mt-3 space-y-2 border-t pt-3">
+        {o.lines.map((l) => {
+          const item = menu.find((m) => m.id === l.itemId);
+          const title = dishTitle(l.name, item?.category);
+          return (
+            <li key={l.lineId || l.key} className="rounded-xl bg-muted px-3 py-2.5">
+              <div className="flex items-start gap-2">
+                <VegDot veg={l.veg} />
+                <div className="min-w-0 flex-1">
+                  <p className="font-display text-2xl leading-none">
+                    {l.qty}× {title}
+                    {l.size ? ` · ${l.size}` : ""}
+                  </p>
+                  {item?.description && (
+                    <p className="mt-1 text-sm text-muted-foreground">{item.description}</p>
+                  )}
+                  {l.toppings.length > 0 && (
+                    <p className="mt-1 text-sm font-semibold">Add: {l.toppings.join(", ")}</p>
+                  )}
+                  {l.note && <p className="mt-1 text-sm font-semibold text-warning">Note: {l.note}</p>}
+                </div>
+                <span
+                  className={cn(
+                    "shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase",
+                    l.lineStatus === "ready"
+                      ? "bg-success text-success-foreground"
+                      : l.lineStatus === "collected"
+                        ? "bg-muted text-muted-foreground"
+                        : "bg-warning/80 text-warning-foreground",
+                  )}
+                >
+                  {l.lineStatus}
+                </span>
+              </div>
+              {l.lineStatus !== "collected" && l.lineStatus !== "ready" && o.status !== "Placed" && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="mt-2"
+                  disabled={busy}
+                  onClick={() => void setLineReady(o.id, l.lineId)}
+                >
+                  Mark ready
+                </Button>
+              )}
+            </li>
+          );
+        })}
       </ul>
       {o.notes && <p className="mt-2 rounded-xl bg-muted px-3 py-2 text-sm">📝 {o.notes}</p>}
       <p className="mt-2 text-sm text-muted-foreground">{inr(o.total)}</p>
@@ -389,24 +414,6 @@ function OrderCard({
         {o.status === "Ready" && (
           <Button size="lg" variant="success" className="flex-1" disabled={busy} onClick={() => act("Collected")}>
             Handed over
-          </Button>
-        )}
-        {o.payment === "counter" && !o.paid && (
-          <Button
-            size="lg"
-            variant="outline"
-            className="flex-1"
-            disabled={busy}
-            onClick={async () => {
-              try {
-                await markCounterCollected(o.id);
-                toast.success(`#${o.number} payment collected`);
-              } catch (error) {
-                toast.error((error as Error).message);
-              }
-            }}
-          >
-            Payment collected
           </Button>
         )}
       </div>

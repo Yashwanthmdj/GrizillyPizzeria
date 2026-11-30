@@ -34,7 +34,8 @@ const auth = {
 const menu = (await repo.snapshot({ customer: auth })).menu;
 const item = menu[0]!;
 const order = await repo.placeOrder(auth, {
-  payment: "counter",
+  payment: "online",
+  awaitPayment: true,
   name: "Pay",
   cart: [
     {

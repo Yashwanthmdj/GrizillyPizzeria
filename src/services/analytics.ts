@@ -9,6 +9,14 @@ export interface AnalyticsPoint {
   orders: number;
 }
 
+export interface DailyPayments {
+  date: string;
+  onlineCount: number;
+  onlineAmount: number;
+  offlineCount: number;
+  offlineAmount: number;
+}
+
 export interface Analytics {
   sample: boolean;
   notice: string | null;
@@ -21,7 +29,11 @@ export interface Analytics {
   newCustomers: number;
   repeatCustomers: number;
   online: number;
+  onlineAmount: number;
+  offline: number;
+  offlineAmount: number;
   counter: number;
+  dailyPayments: DailyPayments[];
   revenueSeries: AnalyticsPoint[];
   byHour: { hour: string; orders: number }[];
   bestSellers: { name: string; qty: number }[];
@@ -45,6 +57,92 @@ export function periodRange(period: Period, now: number) {
 function dayKey(ts: number) {
   const d = new Date(ts);
   return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+
+const SHOP_TZ = "Asia/Kolkata";
+
+function shopDayKey(ts: number) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: SHOP_TZ,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(ts));
+}
+
+function shopDayLabel(key: string) {
+  const [year, month, day] = key.split("-").map(Number);
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: SHOP_TZ,
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }).format(new Date(Date.UTC(year!, month! - 1, day!, 6, 30)));
+}
+
+/** One row per real order. Retries that share a checkout or Razorpay id are not counted again. */
+function uniqueOrders(orders: Order[]) {
+  const seen = new Set<string>();
+  const sorted = [...orders].sort((a, b) => a.createdAt - b.createdAt || a.number - b.number);
+  const unique: Order[] = [];
+  for (const order of sorted) {
+    const keys = [
+      `id:${order.id}`,
+      order.checkoutKey ? `key:${order.checkoutKey}` : "",
+      order.razorpayPaymentId ? `pay:${order.razorpayPaymentId}` : "",
+      order.razorpayOrderId ? `rzp:${order.razorpayOrderId}` : "",
+    ].filter(Boolean);
+    if (keys.some((key) => seen.has(key))) continue;
+    for (const key of keys) seen.add(key);
+    unique.push(order);
+  }
+  return unique;
+}
+
+function isReceivedPayment(order: Order) {
+  if (order.status === "Rejected") return false;
+  if (order.payment === "online") return order.paid;
+  return order.paid || order.status === "Collected";
+}
+
+function paymentBreakdown(orders: Order[]) {
+  const days = new Map<string, DailyPayments>();
+  let online = 0;
+  let onlineAmount = 0;
+  let offline = 0;
+  let offlineAmount = 0;
+  for (const order of uniqueOrders(orders).filter(isReceivedPayment)) {
+    const offlinePayment = order.payment === "counter";
+    const key = shopDayKey(order.createdAt);
+    const row = days.get(key) ?? {
+      date: shopDayLabel(key),
+      onlineCount: 0,
+      onlineAmount: 0,
+      offlineCount: 0,
+      offlineAmount: 0,
+    };
+    if (offlinePayment) {
+      offline += 1;
+      offlineAmount += order.total;
+      row.offlineCount += 1;
+      row.offlineAmount += order.total;
+    } else {
+      online += 1;
+      onlineAmount += order.total;
+      row.onlineCount += 1;
+      row.onlineAmount += order.total;
+    }
+    days.set(key, row);
+  }
+  return {
+    online,
+    onlineAmount,
+    offline,
+    offlineAmount,
+    dailyPayments: [...days.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([, row]) => row),
+  };
 }
 
 function uniqueDays(orders: Order[]) {
@@ -188,6 +286,72 @@ function seriesFor(
   });
 }
 
+function shopStamp(ts: number | undefined) {
+  if (!ts) return "";
+  return new Date(ts).toLocaleString("en-IN", { timeZone: SHOP_TZ });
+}
+
+function orderExportRows(orders: Order[], outlets: Outlet[]): string[][] {
+  const header = [
+    "number",
+    "name",
+    "phone",
+    "outlet",
+    "payment",
+    "paid",
+    "payment status",
+    "items",
+    "notes",
+    "subtotal",
+    "discount",
+    "coupon",
+    "coupon discount",
+    "packaging",
+    "tax",
+    "total",
+    "points used",
+    "points earned",
+    "reject reason",
+    "created",
+    "razorpay payment id",
+  ];
+  const rows = [...orders]
+    .sort((a, b) => b.createdAt - a.createdAt || b.number - a.number)
+    .map((order) => {
+      const outlet = outlets.find((item) => item.id === order.outletId);
+      const items = order.lines
+        .map((line) => {
+          const extras = [line.size, ...line.toppings, line.note].filter(Boolean).join(", ");
+          return `${line.qty}× ${line.name}${extras ? ` (${extras})` : ""}`;
+        })
+        .join("; ");
+      return [
+        String(order.number),
+        order.customerName,
+        order.phone,
+        outlet?.short ?? order.outletId,
+        order.payment === "online" ? "Online" : "Offline",
+        order.paid ? "Yes" : "No",
+        order.paymentStatus ?? "",
+        items,
+        order.notes ?? "",
+        String(order.subtotal),
+        String(order.discount),
+        order.couponCode ?? "",
+        String(order.couponDiscount ?? 0),
+        String(order.packaging ?? 0),
+        String(order.tax),
+        String(order.total),
+        String(order.pointsUsed),
+        String(order.pointsEarned),
+        order.rejectReason ?? "",
+        shopStamp(order.createdAt),
+        order.razorpayPaymentId ?? "",
+      ];
+    });
+  return [header, ...rows];
+}
+
 export function buildAnalytics(input: {
   orders: Order[];
   menu: MenuItem[];
@@ -204,6 +368,7 @@ export function buildAnalytics(input: {
   const inOutlet = (o: Order) => input.outletId === "all" || o.outletId === input.outletId;
   const inRange = (o: Order) => o.createdAt >= range.start && o.createdAt <= range.end;
   const real = input.orders.filter((o) => inRange(o));
+  const payments = paymentBreakdown(real.filter(inOutlet));
   const useSample = !custom && isSparse(input.period, real);
   const source = (useSample ? sampleOrders(input.menu, input.outlets, now) : real).filter(inRange);
   const scoped = source.filter(inOutlet);
@@ -259,8 +424,12 @@ export function buildAnalytics(input: {
     averageOrderValue: active.length ? Math.round(revenue / active.length) : 0,
     newCustomers: newcomers.size,
     repeatCustomers: repeats.size,
-    online: active.filter((o) => o.payment === "online").length,
-    counter: active.filter((o) => o.payment === "counter").length,
+    online: payments.online,
+    onlineAmount: payments.onlineAmount,
+    offline: payments.offline,
+    offlineAmount: payments.offlineAmount,
+    counter: payments.offline,
+    dailyPayments: payments.dailyPayments,
     revenueSeries: seriesFor(custom ? "month" : input.period, scoped, range),
     byHour: hours,
     bestSellers: [...byName.entries()]
@@ -269,21 +438,10 @@ export function buildAnalytics(input: {
       .slice(0, 6),
     categories: [...byCat.entries()].map(([name, value]) => ({ name, value })),
     payments: [
-      { name: "Online", value: active.filter((o) => o.payment === "online").length },
-      { name: "Counter", value: active.filter((o) => o.payment === "counter").length },
-    ],
+      { name: "Online", value: payments.onlineAmount },
+      { name: "Offline", value: payments.offlineAmount },
+    ].filter((row) => row.value > 0),
     outlets: outletRows,
-    exportRows: [
-      ["number", "outlet", "status", "payment", "total", "created", "sample"],
-      ...scoped.map((o) => [
-        String(o.number),
-        o.outletId,
-        o.status,
-        o.payment,
-        String(o.total),
-        new Date(o.createdAt).toISOString(),
-        useSample ? "SAMPLE" : "live",
-      ]),
-    ],
+    exportRows: orderExportRows(uniqueOrders(real.filter(inOutlet)), input.outlets),
   };
 }

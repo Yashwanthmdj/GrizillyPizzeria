@@ -17,7 +17,7 @@ export function paymentCaption(order: PaymentFields) {
     if (status === "CANCELLED") return "Payment cancelled";
     return "Payment pending";
   }
-  return status === "PAID" ? "Paid at counter" : "To pay at counter";
+  return status === "PAID" ? "Paid" : "Unpaid";
 }
 
 /** Online tickets stay off the kitchen board until Razorpay confirms the capture. */

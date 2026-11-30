@@ -181,14 +181,17 @@ async function placeTracked(auth: ReturnType<typeof customerAuth>, name: string)
   const tPlace = performance.now();
   // Register a broad waiter after we know the id — also measure publish→subscribe via sync version bump.
   const beforeV = getSyncVersion();
-  const order = await repo.placeOrder(auth, {
-    payment: "counter",
+  const created = await repo.placeOrder(auth, {
+    payment: "online",
+    awaitPayment: true,
     name,
     cart: [cartLine()],
     outletId: "o1",
     redeemStepId: null,
     couponCode: null,
   });
+  const order = { ...created, paid: true, paymentStatus: "PAID" as const };
+  if (!created.paid) await repo.saveOrder(order);
   metrics.place.push(performance.now() - tPlace);
   if (orderIds.has(order.id)) duplicates += 1;
   orderIds.add(order.id);

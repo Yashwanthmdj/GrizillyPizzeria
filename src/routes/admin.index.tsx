@@ -63,7 +63,7 @@ function Insights() {
     const blob = new Blob([csv], { type: "text/csv" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `grizzly-${period}${data.sample ? "-SAMPLE" : ""}.csv`;
+    a.download = `grizzly-${period}.csv`;
     a.click();
   }
 
@@ -187,8 +187,20 @@ function Insights() {
               n={data.averageOrderValue}
             />
             <Kpi label="New vs repeat" value={`${data.newCustomers} / ${data.repeatCustomers}`} />
-            <Kpi label="Online vs counter" value={`${data.online} / ${data.counter}`} />
+            <Kpi
+              label="Online payments"
+              value={String(data.online)}
+              n={data.online}
+              detail={inr(data.onlineAmount)}
+            />
+            <Kpi
+              label="Offline payments"
+              value={String(data.offline)}
+              n={data.offline}
+              detail={inr(data.offlineAmount)}
+            />
           </div>
+          <DailyPayments rows={data.dailyPayments} />
           <Suspense fallback={<Skeleton className="h-72" />}>
             <InsightCharts data={data} />
           </Suspense>
@@ -198,16 +210,82 @@ function Insights() {
   );
 }
 
-function Kpi({ label, value, n }: { label: string; value: string; n?: number }) {
+function Kpi({
+  label,
+  value,
+  n,
+  detail,
+}: {
+  label: string;
+  value: string;
+  n?: number;
+  detail?: string;
+}) {
   return (
     <article className="rounded-3xl bg-card p-4 shadow-warm">
       <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">{label}</p>
       <p className="mt-2 font-display text-3xl text-primary">
         {n != null ? <CountUp value={n} /> : value}
       </p>
-      {n != null && label !== "Revenue" && label !== "Average order" ? null : n != null ? (
+      {detail ? <p className="text-sm font-semibold">{detail}</p> : null}
+      {!detail && n != null && (label === "Revenue" || label === "Average order") ? (
         <p className="text-xs text-muted-foreground">{value}</p>
       ) : null}
     </article>
+  );
+}
+
+function DailyPayments({ rows }: { rows: Analytics["dailyPayments"] }) {
+  const totalOnline = rows.reduce((sum, row) => sum + row.onlineAmount, 0);
+  const totalOffline = rows.reduce((sum, row) => sum + row.offlineAmount, 0);
+  return (
+    <section className="rounded-3xl bg-card p-4 shadow-warm">
+      <h2 className="text-lg">Payments by day</h2>
+      <p className="text-sm text-muted-foreground">
+        Each order is counted once. A retried checkout is not added again.
+      </p>
+      {rows.length === 0 ? (
+        <p className="mt-4 rounded-2xl border-2 border-dashed p-6 text-center text-muted-foreground">
+          No payments in this range.
+        </p>
+      ) : (
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full min-w-[640px] text-left text-sm">
+            <thead className="text-xs uppercase tracking-widest text-muted-foreground">
+              <tr>
+                <th className="py-2 pr-3">Day</th>
+                <th className="py-2 pr-3">Online</th>
+                <th className="py-2 pr-3">Online amount</th>
+                <th className="py-2 pr-3">Offline</th>
+                <th className="py-2 pr-3">Offline amount</th>
+                <th className="py-2">Day total</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.date} className="border-t">
+                  <td className="py-2 pr-3 font-semibold">{row.date}</td>
+                  <td className="py-2 pr-3">{row.onlineCount}</td>
+                  <td className="py-2 pr-3">{inr(row.onlineAmount)}</td>
+                  <td className="py-2 pr-3">{row.offlineCount}</td>
+                  <td className="py-2 pr-3">{inr(row.offlineAmount)}</td>
+                  <td className="py-2 font-semibold">{inr(row.onlineAmount + row.offlineAmount)}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr className="border-t font-semibold">
+                <td className="py-2 pr-3">Total</td>
+                <td className="py-2 pr-3">{rows.reduce((sum, row) => sum + row.onlineCount, 0)}</td>
+                <td className="py-2 pr-3">{inr(totalOnline)}</td>
+                <td className="py-2 pr-3">{rows.reduce((sum, row) => sum + row.offlineCount, 0)}</td>
+                <td className="py-2 pr-3">{inr(totalOffline)}</td>
+                <td className="py-2">{inr(totalOnline + totalOffline)}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }
