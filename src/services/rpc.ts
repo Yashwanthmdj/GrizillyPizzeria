@@ -510,7 +510,7 @@ export const getAnalyticsFn = createServerFn({ method: "GET" })
   .validator(
     z.object({
       outletId: z.string(),
-      period: z.enum(["today", "week", "month", "year", "custom"]),
+      period: z.enum(["today", "yesterday", "dayBefore", "week", "month", "year", "custom"]),
       from: z.number().optional(),
       to: z.number().optional(),
     }),
@@ -604,16 +604,28 @@ export const verifyRazorpayPaymentFn = createServerFn({ method: "POST" })
     }),
   )
   .handler(async ({ data }) => {
+    const auth = await customerActor();
     const { verifyOnlinePayment } = await import("@/data/payments");
-    return verifyOnlinePayment(await customerActor(), data);
+    const order = await verifyOnlinePayment(auth, data);
+    const { customerOrderView } = await import("@/data/repo");
+    return customerOrderView(auth, order.id);
   });
 
 export const confirmRazorpayPaymentFn = createServerFn({ method: "POST" })
   .validator(z.object({ orderId: z.string() }))
   .handler(async ({ data }) => {
+    const auth = await customerActor();
     const { reconcileOnlinePayment } = await import("@/data/payments");
-    const order = await reconcileOnlinePayment(await customerActor(), data.orderId);
-    return { orderId: order.id, number: order.number, paid: order.paid, payment: order.payment };
+    const order = await reconcileOnlinePayment(auth, data.orderId);
+    const { customerOrderView } = await import("@/data/repo");
+    return customerOrderView(auth, order.id);
+  });
+
+export const getCustomerOrderFn = createServerFn({ method: "GET" })
+  .validator(z.object({ orderId: z.string().min(1).max(80) }))
+  .handler(async ({ data }) => {
+    const { customerOrderView } = await import("@/data/repo");
+    return customerOrderView(await customerActor(), data.orderId);
   });
 
 export const paymentStatusFn = createServerFn({ method: "GET" })

@@ -114,6 +114,11 @@ export interface Order {
   notes?: string | undefined;
   /** Client attempt key — retries with the same key return this order, not a duplicate. */
   checkoutKey?: string | undefined;
+  /**
+   * Live cook-queue slot in minutes. Computed when the order is read or published.
+   * Never stored — a saved value would go stale as the queue moves.
+   */
+  readyInMinutes?: number | undefined;
 }
 
 export interface Customer {

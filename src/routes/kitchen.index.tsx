@@ -161,10 +161,11 @@ function Board() {
             </Button>
           ))}
         </div>
-        <div className="ml-auto flex gap-2">
+        <div className="flex w-full gap-2 sm:ml-auto sm:w-auto">
           <Button
             variant="outline"
             size="lg"
+            className="w-full sm:w-auto"
             onClick={() => setSound((s) => !s)}
             aria-pressed={sound}
           >
@@ -375,13 +376,13 @@ function OrderCard({
       </ul>
       {o.notes && <p className="mt-2 rounded-xl bg-muted px-3 py-2 text-sm">📝 {o.notes}</p>}
       <p className="mt-2 text-sm text-muted-foreground">{inr(o.total)}</p>
-      <div className="mt-3 flex flex-wrap gap-2">
+      <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
         {o.status === "Placed" && !rejecting && (
           <>
-            <Button size="lg" variant="success" className="flex-1" disabled={busy} onClick={() => act("Accepted")}>
+            <Button size="lg" variant="success" className="w-full sm:w-auto sm:flex-1" disabled={busy} onClick={() => act("Accepted")}>
               Accept
             </Button>
-            <Button size="lg" variant="outline" disabled={busy} onClick={() => setRejecting(true)}>
+            <Button size="lg" variant="outline" className="w-full sm:w-auto" disabled={busy} onClick={() => setRejecting(true)}>
               Reject
             </Button>
           </>
@@ -402,17 +403,17 @@ function OrderCard({
           </div>
         )}
         {o.status === "Accepted" && (
-          <Button size="lg" className="flex-1" disabled={busy} onClick={() => act("Preparing")}>
+          <Button size="lg" className="w-full sm:w-auto sm:flex-1" disabled={busy} onClick={() => act("Preparing")}>
             Start preparing
           </Button>
         )}
         {o.status === "Preparing" && (
-          <Button size="lg" variant="warning" className="flex-1" disabled={busy} onClick={() => act("Ready")}>
+          <Button size="lg" variant="warning" className="w-full sm:w-auto sm:flex-1" disabled={busy} onClick={() => act("Ready")}>
             Mark ready
           </Button>
         )}
         {o.status === "Ready" && (
-          <Button size="lg" variant="success" className="flex-1" disabled={busy} onClick={() => act("Collected")}>
+          <Button size="lg" variant="success" className="w-full sm:w-auto sm:flex-1" disabled={busy} onClick={() => act("Collected")}>
             Handed over
           </Button>
         )}

@@ -17,16 +17,25 @@ function useOfferBits() {
   const db = useDB();
   return useMemo(() => {
     const now = Date.now();
+    const birthday = {
+      id: "birthday-duo",
+      title: "Birthday duo",
+      detail: "Birthday duo · any 2 pizzas + Cheese Peri Peri Fries · Rs 549",
+    };
     const live = db.coupons.filter(
       (c) => c.active && c.validFrom <= now && c.validUntil >= now && c.used < c.usageLimit,
     );
     if (live.length)
-      return live.map((c) => ({
-        id: c.id,
-        title: c.code,
-        detail: offerLabel(c.code, c.type, c.value, c.minOrder),
-      }));
+      return [
+        birthday,
+        ...live.map((c) => ({
+          id: c.id,
+          title: c.code,
+          detail: offerLabel(c.code, c.type, c.value, c.minOrder),
+        })),
+      ];
     return [
+      birthday,
       {
         id: "pts",
         title: "Earn points",

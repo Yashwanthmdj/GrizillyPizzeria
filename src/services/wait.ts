@@ -71,3 +71,23 @@ export function waitForOrder(orders: Order[], outletId: string, orderId: string,
   if (i < 0) return 0;
   return (i + 1) * Math.max(1, perOrder);
 }
+
+/** Same queue slot keeps the original promise so a refresh does not restart the clock. */
+export function trackingDeadline(
+  order: Pick<Order, "waitMinutes" | "promisedAt">,
+  slotMinutes: number,
+  now: number,
+) {
+  const slot = Number.isFinite(slotMinutes) ? Math.max(0, Math.round(slotMinutes)) : 0;
+  const sameSlot = order.waitMinutes == null || order.waitMinutes === slot;
+  if (sameSlot && Number.isFinite(order.promisedAt)) return order.promisedAt;
+  const base = Number.isFinite(now) ? now : 0;
+  return base + slot * 60_000;
+}
+
+export function minutesUntil(deadline: number, now: number) {
+  if (!Number.isFinite(deadline) || !Number.isFinite(now)) return 0;
+  const mins = Math.ceil((deadline - now) / 60_000);
+  if (!Number.isFinite(mins)) return 0;
+  return Math.max(0, mins);
+}

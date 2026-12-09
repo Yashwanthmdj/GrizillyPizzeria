@@ -88,6 +88,7 @@ describe("analytics", () => {
     expect(result.completed).toBe(3);
     expect(result.online).toBe(3);
     expect(result.onlineAmount).toBe(600);
+    expect(result.menuItemOrders.find((item) => item.name === "Margherita")?.orders).toBe(3);
     expect(result.offline).toBe(0);
   });
 
@@ -149,6 +150,35 @@ describe("analytics", () => {
         offlineAmount: 150,
       },
     ]);
+  });
+
+  it("shows yesterday and the day before as their own shop days", () => {
+    const now = new Date("2026-10-30T18:00:00+05:30").getTime();
+    const orders = [
+      order({ id: "today", total: 400, status: "Collected", createdAt: now, paid: true }),
+      order({
+        id: "yesterday",
+        total: 150,
+        status: "Collected",
+        createdAt: now - 24 * 60 * 60 * 1000,
+        paid: true,
+      }),
+      order({
+        id: "earlier",
+        total: 80,
+        status: "Collected",
+        createdAt: now - 48 * 60 * 60 * 1000,
+        paid: true,
+      }),
+    ];
+    const yesterday = buildAnalytics({ orders, menu, outlets, outletId: "all", period: "yesterday", now });
+    const dayBefore = buildAnalytics({ orders, menu, outlets, outletId: "all", period: "dayBefore", now });
+    expect(yesterday.sample).toBe(false);
+    expect(yesterday.revenue).toBe(150);
+    expect(yesterday.orders).toBe(1);
+    expect(dayBefore.sample).toBe(false);
+    expect(dayBefore.revenue).toBe(80);
+    expect(dayBefore.orders).toBe(1);
   });
 
   it("fills a year with labelled sample history when real data is thin", () => {

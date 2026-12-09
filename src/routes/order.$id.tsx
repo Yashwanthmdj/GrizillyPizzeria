@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { QRCodeSVG } from "qrcode.react";
 import { Download, MessageCircle, Share2, Timer } from "lucide-react";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { PageHead, ShopLayout, seo } from "@/components/shop/ShopLayout";
@@ -12,11 +12,11 @@ const Confetti = lazy(() =>
   import("@/components/shop/Confetti").then((m) => ({ default: m.Confetti })),
 );
 import { useDB } from "@/services/store";
-import { confirmRazorpayPayment, resumeRazorpayCheckout, verifyRazorpayPayment } from "@/services/api";
+import { confirmRazorpayPayment, getCustomerOrder, identifyCustomer, resumeRazorpayCheckout, verifyRazorpayPayment } from "@/services/api";
 import { openRazorpayCheckout } from "@/components/shop/razorpay-checkout";
 import { paymentCaption } from "@/services/payment-status";
 import { inr } from "@/services/pricing";
-import { minutesPerOrder, waitForOrder } from "@/services/wait";
+import { minutesPerOrder, minutesUntil, trackingDeadline, waitForOrder } from "@/services/wait";
 import type { Order, OrderStatus } from "@/services/types";
 
 export const Route = createFileRoute("/order/$id")({
@@ -29,6 +29,49 @@ export const Route = createFileRoute("/order/$id")({
   }),
   component: OrderPage,
 });
+
+const IST: Intl.DateTimeFormatOptions = { timeZone: "Asia/Kolkata" };
+
+function formatWhen(at: number, withDate = true) {
+  if (!Number.isFinite(at)) return "";
+  return new Date(at).toLocaleString(
+    "en-IN",
+    withDate
+      ? { ...IST, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }
+      : { ...IST, hour: "numeric", minute: "2-digit" },
+  );
+}
+
+function slotMinutes(order: Order, orders: Order[], outletId: string, perOrder: number) {
+  if (typeof order.readyInMinutes === "number" && Number.isFinite(order.readyInMinutes)) {
+    return Math.max(0, Math.round(order.readyInMinutes));
+  }
+  const fallback = waitForOrder(orders, outletId, order.id, perOrder);
+  return Number.isFinite(fallback) ? Math.max(0, Math.round(fallback)) : 0;
+}
+
+function useTrackingMinutes(order: Order | undefined, slot: number, active: boolean) {
+  const deadline = useRef(0);
+  const seenSlot = useRef<number | null>(null);
+  const seenId = useRef<string | undefined>(undefined);
+  const [left, setLeft] = useState(0);
+  useEffect(() => {
+    if (!order) return;
+    if (seenId.current === order.id && seenSlot.current === slot && deadline.current > 0) return;
+    seenId.current = order.id;
+    seenSlot.current = slot;
+    deadline.current = trackingDeadline(order, slot, Date.now());
+    setLeft(minutesUntil(deadline.current, Date.now()));
+  }, [order, slot]);
+  useEffect(() => {
+    if (!active) return;
+    const tick = () => setLeft(minutesUntil(deadline.current, Date.now()));
+    tick();
+    const id = window.setInterval(tick, 15_000);
+    return () => window.clearInterval(id);
+  }, [active, slot, order?.id]);
+  return left;
+}
 
 const MSG: Record<OrderStatus, (o: Order) => string> = {
   Placed: (o) => `🐻 Hi ${o.customerName}! Order #${o.number} received. Total ${inr(o.total)}.`,
@@ -97,6 +140,42 @@ function OrderPage() {
   const celebrated = useRef(false);
   const [party, setParty] = useState(false);
   const [paying, setPaying] = useState(false);
+  const [phase, setPhase] = useState<"loading" | "in" | "out" | "missing">("loading");
+  const outlet = db.outlets.find((x) => x.id === o?.outletId);
+  const perOrder = minutesPerOrder(outlet);
+  const awaitingPayment = !!o && o.payment === "online" && !o.paid;
+  const slot = o ? slotMinutes(o, db.orders, o.outletId, perOrder) : 0;
+  const live = !!o && !["Collected", "Rejected"].includes(o.status);
+  const minutesLeft = useTrackingMinutes(
+    o,
+    slot,
+    live && !awaitingPayment && o?.status !== "Ready",
+  );
+  useEffect(() => {
+    let stop = false;
+    async function load() {
+      try {
+        await getCustomerOrder(id);
+        if (!stop) setPhase("in");
+      } catch (error) {
+        if (stop) return;
+        const msg = error instanceof Error ? error.message : "";
+        if (/sign in/i.test(msg)) setPhase("out");
+        else if (/not found/i.test(msg)) setPhase("missing");
+      }
+    }
+    void load();
+    const timer = window.setInterval(() => void load(), 8000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      stop = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [id]);
   useEffect(() => {
     if (!o) return;
     const becameReady = o.status === "Ready" && prev.current !== undefined && prev.current !== "Ready";
@@ -114,24 +193,35 @@ function OrderPage() {
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [o?.status, o]);
-  if (!o)
+  if (!o) {
     return (
       <ShopLayout>
-        <PageHead title="Order not found" sub="That order number isn't in our books." />
-        <div className="py-10 text-center">
-          <Button asChild>
-            <Link to="/orders">My orders</Link>
-          </Button>
+        <PageHead
+          title={phase === "missing" ? "Order not found" : phase === "out" ? "Sign in to see this order" : "Finding your order"}
+          sub={
+            phase === "missing"
+              ? "That order number isn't in our books."
+              : phase === "out"
+                ? "Use the name and phone from checkout. Payment is not taken again."
+                : "Checking payment and the kitchen."
+          }
+        />
+        <div className="mx-auto max-w-md px-4 py-10">
+          {phase === "out" ? <RecoverOrder id={id} /> : null}
+          {phase === "missing" ? (
+            <div className="text-center">
+              <Button asChild>
+                <Link to="/orders">My orders</Link>
+              </Button>
+            </div>
+          ) : null}
         </div>
       </ShopLayout>
     );
-  const outlet = db.outlets.find((x) => x.id === o.outletId);
-  const live = !["Collected", "Rejected"].includes(o.status);
-  const perOrder = minutesPerOrder(outlet);
-  const readyIn = waitForOrder(db.orders, o.outletId, o.id, perOrder);
+  }
   const showQr = o.payment === "online" && o.paid && !!o.qrToken;
-  const awaitingPayment = o.payment === "online" && !o.paid;
   const qrValue = JSON.stringify({ id: o.id, o: o.outletId, t: o.qrToken });
+  const waitLabel = o.status === "Ready" ? "Ready" : minutesLeft <= 0 ? "Any minute" : `${minutesLeft} min`;
   const leftover = o.lines.filter((l) => l.lineStatus !== "collected");
 
   return (
@@ -152,7 +242,7 @@ function OrderPage() {
                 ? showQr
                   ? "Ready now — show your QR to collect"
                   : "Ready now — tell them your order number"
-                : `Order will be ready in ${readyIn} min`
+                : `Order will be ready in ${waitLabel}`
               : `Status: ${o.status}`
         }
       />
@@ -162,10 +252,10 @@ function OrderPage() {
             <Timer className="size-8 text-secondary" />
             <div className="flex-1">
               <p className="text-sm text-cream/70">
-                {o.status === "Ready" ? "Status" : "Order will be ready in"}
+                {awaitingPayment ? "Payment" : o.status === "Ready" ? "Status" : "Order will be ready in"}
               </p>
               <p className="font-display text-4xl tabular-nums" aria-live="polite">
-                {o.status === "Ready" ? "Ready" : `${readyIn} min`}
+                {awaitingPayment ? "Waiting" : waitLabel}
               </p>
             </div>
             {o.status !== "Ready" ? (
@@ -274,7 +364,7 @@ function OrderPage() {
             <div className="mt-4 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-6 gap-y-1">
               <h2 className="font-display text-3xl leading-none">#{o.number}</h2>
               <p className="pt-1 text-right text-sm text-muted-foreground">
-                {new Date(o.createdAt).toLocaleString("en-IN")}
+                {formatWhen(o.createdAt)}
               </p>
               <p className="text-sm text-muted-foreground">{outlet?.short ?? outlet?.name}</p>
               <p className="text-right text-sm font-semibold">{paymentCaption(o)}</p>
@@ -335,10 +425,7 @@ function OrderPage() {
               >
                 {MSG[h.status](o)}
                 <span className="mt-1 block text-right text-[10px] text-muted-foreground">
-                  {new Date(h.at).toLocaleTimeString("en-IN", {
-                    hour: "numeric",
-                    minute: "2-digit",
-                  })}
+                  {formatWhen(h.at, false)}
                 </span>
               </div>
             ))}
@@ -346,6 +433,54 @@ function OrderPage() {
         </div>
       </div>
     </ShopLayout>
+  );
+}
+
+function RecoverOrder({ id }: { id: string }) {
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      await identifyCustomer({ name: name.trim(), phone });
+      await getCustomerOrder(id);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not open this order.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <form onSubmit={(event) => void submit(event)} className="space-y-3 rounded-3xl bg-card p-5 shadow-warm">
+      <label className="block text-sm font-semibold">
+        Name
+        <input
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          autoComplete="name"
+          className="mt-1 h-12 w-full rounded-2xl border border-cocoa/15 bg-background px-4"
+          required
+          minLength={2}
+        />
+      </label>
+      <label className="block text-sm font-semibold">
+        Phone
+        <input
+          value={phone}
+          onChange={(event) => setPhone(event.target.value)}
+          inputMode="numeric"
+          autoComplete="tel"
+          className="mt-1 h-12 w-full rounded-2xl border border-cocoa/15 bg-background px-4"
+          required
+          minLength={10}
+        />
+      </label>
+      <Button type="submit" className="w-full" disabled={busy}>
+        {busy ? "Opening order…" : "Show my order"}
+      </Button>
+    </form>
   );
 }
 

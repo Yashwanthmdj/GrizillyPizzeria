@@ -1,7 +1,7 @@
 import { rng } from "./rng";
 import type { MenuItem, Order, OrderStatus, Outlet } from "./types";
 
-export type Period = "today" | "week" | "month" | "year";
+export type Period = "today" | "yesterday" | "dayBefore" | "week" | "month" | "year";
 
 export interface AnalyticsPoint {
   label: string;
@@ -37,13 +37,23 @@ export interface Analytics {
   revenueSeries: AnalyticsPoint[];
   byHour: { hour: string; orders: number }[];
   bestSellers: { name: string; qty: number }[];
+  menuItemOrders: { name: string; orders: number }[];
   categories: { name: string; value: number }[];
   payments: { name: string; value: number }[];
   outlets: { name: string; revenue: number; orders: number }[];
   exportRows: string[][];
 }
 
+function shopDayStart(now: number, dayOffset: number) {
+  const [year, month, day] = shopDayKey(now).split("-").map(Number);
+  return Date.UTC(year!, month! - 1, day! + dayOffset) - (5 * 60 + 30) * 60 * 1000;
+}
+
 export function periodRange(period: Period, now: number) {
+  if (period === "yesterday" || period === "dayBefore") {
+    const offset = period === "yesterday" ? -1 : -2;
+    return { start: shopDayStart(now, offset), end: shopDayStart(now, offset + 1) - 1 };
+  }
   const end = now;
   const startDate = new Date(now);
   if (period === "today") startDate.setHours(0, 0, 0, 0);
@@ -150,6 +160,7 @@ function uniqueDays(orders: Order[]) {
 }
 
 function isSparse(period: Period, orders: Order[]) {
+  if (period === "yesterday" || period === "dayBefore") return false;
   if (period === "today") return orders.length < 3;
   if (period === "week") return orders.length < 8;
   if (period === "month") return uniqueDays(orders) < 8;
@@ -244,7 +255,7 @@ function seriesFor(
   range: { start: number; end: number },
 ): AnalyticsPoint[] {
   const paid = orders.filter((o) => o.status !== "Rejected");
-  if (period === "today") {
+  if (period === "today" || period === "yesterday" || period === "dayBefore") {
     return Array.from({ length: 24 }, (_, hour) => {
       const list = paid.filter((o) => new Date(o.createdAt).getHours() === hour);
       return {
@@ -284,6 +295,23 @@ function seriesFor(
       orders: list.length,
     };
   });
+}
+
+function menuItemOrderCounts(menu: MenuItem[], orders: Order[]) {
+  const byId = new Map<string, number>();
+  const extra = new Map<string, number>();
+  const known = new Set(menu.map((item) => item.id));
+  for (const order of orders) {
+    if (order.status === "Rejected") continue;
+    for (const line of order.lines) {
+      if (known.has(line.itemId)) byId.set(line.itemId, (byId.get(line.itemId) ?? 0) + line.qty);
+      else extra.set(line.name, (extra.get(line.name) ?? 0) + line.qty);
+    }
+  }
+  return [
+    ...menu.map((item) => ({ name: item.name, orders: byId.get(item.id) ?? 0 })),
+    ...[...extra.entries()].map(([name, orders]) => ({ name, orders })),
+  ].sort((a, b) => b.orders - a.orders || a.name.localeCompare(b.name));
 }
 
 function shopStamp(ts: number | undefined) {
@@ -436,6 +464,7 @@ export function buildAnalytics(input: {
       .map(([name, qty]) => ({ name, qty }))
       .sort((a, b) => b.qty - a.qty)
       .slice(0, 6),
+    menuItemOrders: menuItemOrderCounts(input.menu, uniqueOrders(real.filter(inOutlet))),
     categories: [...byCat.entries()].map(([name, value]) => ({ name, value })),
     payments: [
       { name: "Online", value: payments.onlineAmount },

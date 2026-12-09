@@ -54,6 +54,13 @@ describe("optimistic kitchen mutations", () => {
     expect(confirmedOrder(next).pendingSync).toBeUndefined();
   });
 
+  it("keeps a paid order over an unpaid copy with the same history", () => {
+    const unpaid = order({ paid: false, payment: "online" });
+    const paid = order({ paid: true, payment: "online" });
+    expect(preferOrder(unpaid, paid).paid).toBe(true);
+    expect(preferOrder(paid, unpaid).paid).toBe(true);
+  });
+
   it("rolls preference to server-confirmed over pending", () => {
     const pending = optimisticOrderStatus(order(), "Accepted");
     const server = { ...pending, pendingSync: undefined, history: [...pending.history, { status: "Accepted" as const, at: Date.now() }] };

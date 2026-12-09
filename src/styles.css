@@ -187,6 +187,116 @@
     outline: 3px solid var(--color-ring);
     outline-offset: 2px;
   }
+  @keyframes birthday-price {
+    0%,
+    72%,
+    100% {
+      transform: scale(1);
+    }
+    84% {
+      transform: scale(1.045);
+    }
+  }
+  .birthday-price {
+    animation: birthday-price 3.6s ease-in-out 1.15s infinite;
+  }
+  @keyframes birthday-drift {
+    0%,
+    100% {
+      transform: translateY(0);
+    }
+    50% {
+      transform: translateY(-12px);
+    }
+  }
+  .birthday-drift {
+    animation: birthday-drift 4.6s ease-in-out infinite;
+  }
+  @keyframes party-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @keyframes party-sheen {
+    from {
+      transform: translate(-50%, -50%) rotate(0deg);
+    }
+    to {
+      transform: translate(-50%, -50%) rotate(360deg);
+    }
+  }
+  @keyframes party-glow {
+    0%,
+    100% {
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+    50% {
+      transform: translate3d(18px, -26px, 0) scale(1.08);
+    }
+  }
+  @keyframes party-sway {
+    0%,
+    100% {
+      transform: rotate(-7deg);
+    }
+    50% {
+      transform: rotate(8deg);
+    }
+  }
+  @keyframes party-fall {
+    0% {
+      transform: translate3d(0, -14vh, 0) rotate(0deg);
+    }
+    100% {
+      transform: translate3d(var(--party-drift, 16px), 110vh, 0) rotate(var(--party-rot, 180deg));
+    }
+  }
+  @keyframes party-twinkle {
+    0%,
+    100% {
+      opacity: 0.2;
+      transform: scale(0.75);
+    }
+    50% {
+      opacity: 0.95;
+      transform: scale(1.2);
+    }
+  }
+  .party-spin {
+    animation: party-spin 42s linear infinite;
+  }
+  .party-spin-rev {
+    animation: party-spin 58s linear infinite reverse;
+  }
+  .party-sheen {
+    animation: party-sheen 36s linear infinite;
+  }
+  .party-glow {
+    animation: party-glow 9s ease-in-out infinite;
+  }
+  .party-sway {
+    animation: party-sway 5.5s ease-in-out infinite;
+  }
+  .party-fall {
+    animation-name: party-fall;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+  }
+  @keyframes party-float {
+    0%,
+    100% {
+      transform: translateY(0) rotate(var(--party-rot, 0deg));
+    }
+    50% {
+      transform: translateY(-16px) rotate(calc(var(--party-rot, 0deg) + 16deg));
+    }
+  }
+  .party-float {
+    animation: party-float 3.4s ease-in-out infinite;
+  }
+  .party-twinkle {
+    animation: party-twinkle 2.8s ease-in-out infinite;
+  }
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,

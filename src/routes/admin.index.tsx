@@ -16,7 +16,9 @@ export const Route = createFileRoute("/admin/")({
 
 const PERIODS: { id: Period; label: string }[] = [
   { id: "today", label: "Today" },
-  { id: "week", label: "Week" },
+  { id: "yesterday", label: "Yesterday" },
+  { id: "dayBefore", label: "Day before" },
+  { id: "week", label: "Last week" },
   { id: "month", label: "Month" },
   { id: "year", label: "Year" },
 ];
@@ -71,7 +73,7 @@ function Insights() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-4xl">Insights</h1>
+          <h1 className="text-3xl sm:text-4xl">Insights</h1>
           <p className="text-sm text-muted-foreground">
             Both Madhapur outlets.
           </p>
@@ -103,7 +105,7 @@ function Insights() {
             {label}
           </button>
         ))}
-        <div className="ml-auto flex flex-wrap gap-2" role="tablist" aria-label="Period">
+        <div className="flex w-full flex-wrap gap-2 sm:ml-auto sm:w-auto" role="tablist" aria-label="Period">
           {PERIODS.map((item) => (
             <button
               key={item.id}
@@ -126,22 +128,22 @@ function Insights() {
         </div>
       </div>
       <div className="flex flex-wrap items-end gap-3">
-        <label className="text-sm font-semibold">
+        <label className="min-w-0 flex-1 text-sm font-semibold sm:flex-none">
           From
           <input
             type="date"
             value={from}
             onChange={(e) => setFrom(e.target.value)}
-            className="mt-1 block h-11 rounded-xl border-2 border-input bg-card px-3"
+            className="mt-1 block h-11 w-full rounded-xl border-2 border-input bg-card px-3 sm:w-auto"
           />
         </label>
-        <label className="text-sm font-semibold">
+        <label className="min-w-0 flex-1 text-sm font-semibold sm:flex-none">
           To
           <input
             type="date"
             value={to}
             onChange={(e) => setTo(e.target.value)}
-            className="mt-1 block h-11 rounded-xl border-2 border-input bg-card px-3"
+            className="mt-1 block h-11 w-full rounded-xl border-2 border-input bg-card px-3 sm:w-auto"
           />
         </label>
         <Link
@@ -165,9 +167,12 @@ function Insights() {
       )}
       {status === "error" && <AdminError message={message} onRetry={() => setTick((n) => n + 1)} />}
       {data && status !== "error" && data.orders === 0 && !data.sample && (
-        <p className="rounded-3xl border-2 border-dashed p-10 text-center font-display text-2xl">
-          No orders in this range.
-        </p>
+        <>
+          <p className="rounded-3xl border-2 border-dashed p-10 text-center font-display text-2xl">
+            No orders in this range.
+          </p>
+          <MenuItemOrders items={data.menuItemOrders} />
+        </>
       )}
       {data && (data.orders > 0 || data.sample) && status !== "error" && (
         <>
@@ -201,6 +206,7 @@ function Insights() {
             />
           </div>
           <DailyPayments rows={data.dailyPayments} />
+          <MenuItemOrders items={data.menuItemOrders} />
           <Suspense fallback={<Skeleton className="h-72" />}>
             <InsightCharts data={data} />
           </Suspense>
@@ -235,6 +241,30 @@ function Kpi({
   );
 }
 
+function MenuItemOrders({ items }: { items: Analytics["menuItemOrders"] }) {
+  return (
+    <section className="rounded-3xl bg-card p-4 shadow-warm">
+      <h2 className="text-lg">Orders for each item</h2>
+      <p className="text-sm text-muted-foreground">
+        How many times each menu item was ordered in this period.
+      </p>
+      <ul className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+        {items.map((item, index) => (
+          <li
+            key={`${item.name}-${index}`}
+            className="flex items-center justify-between gap-3 rounded-2xl bg-muted px-4 py-3"
+          >
+            <span className="min-w-0 font-semibold">{item.name}</span>
+            <span className="shrink-0 font-display text-xl text-primary">
+              {item.orders} {item.orders === 1 ? "order" : "orders"}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function DailyPayments({ rows }: { rows: Analytics["dailyPayments"] }) {
   const totalOnline = rows.reduce((sum, row) => sum + row.onlineAmount, 0);
   const totalOffline = rows.reduce((sum, row) => sum + row.offlineAmount, 0);
@@ -249,7 +279,18 @@ function DailyPayments({ rows }: { rows: Analytics["dailyPayments"] }) {
           No payments in this range.
         </p>
       ) : (
-        <div className="mt-3 overflow-x-auto">
+        <>
+        <ul className="mt-3 space-y-2 sm:hidden">
+          {rows.map((row) => (
+            <li key={row.date} className="rounded-2xl bg-muted px-3 py-3 text-sm">
+              <p className="font-semibold">{row.date}</p>
+              <p>Online {row.onlineCount} · {inr(row.onlineAmount)}</p>
+              <p>Offline {row.offlineCount} · {inr(row.offlineAmount)}</p>
+              <p className="font-semibold">Day total {inr(row.onlineAmount + row.offlineAmount)}</p>
+            </li>
+          ))}
+        </ul>
+        <div className="mt-3 hidden overflow-x-auto sm:block">
           <table className="w-full min-w-[640px] text-left text-sm">
             <thead className="text-xs uppercase tracking-widest text-muted-foreground">
               <tr>
@@ -285,6 +326,7 @@ function DailyPayments({ rows }: { rows: Analytics["dailyPayments"] }) {
             </tfoot>
           </table>
         </div>
+        </>
       )}
     </section>
   );

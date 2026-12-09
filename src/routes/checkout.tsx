@@ -54,7 +54,7 @@ function Checkout() {
   const found = db.coupons.find((c) => c.code === s.couponCode) ?? null;
   const couponCheck = found ? validateCoupon(found, subtotal, Date.now()) : null;
   const coupon = found && couponCheck?.ok ? found : null;
-  const bill = computeBill(s.cart, db.loyalty, reward, billOptions(db.settings, coupon));
+  const bill = computeBill(s.cart, db.loyalty, reward, billOptions(db.settings, coupon, db.menu));
   const [couponCode, setCouponCode] = useState(s.couponCode ?? "");
   const short = Math.max(0, db.settings.minimumOrder - subtotal);
 
@@ -147,7 +147,7 @@ function Checkout() {
       if (confirmed.paid) {
         setPayPhase("idle");
         toast.success(`Order #${confirmed.number} paid!`);
-        nav({ to: "/order/$id", params: { id: confirmed.orderId } });
+        nav({ to: "/order/$id", params: { id: confirmed.id } });
         return;
       }
       const testHint =
@@ -380,6 +380,9 @@ function Checkout() {
               )}
               {bill.couponDiscount > 0 && (
                 <Row k={`Coupon · ${coupon?.code}`} v={`- ${inr(bill.couponDiscount)}`} />
+              )}
+              {bill.birthdayDiscount > 0 && (
+                <Row k="Birthday duo" v={`- ${inr(bill.birthdayDiscount)}`} />
               )}
               {bill.packaging > 0 && <Row k="Packaging" v={inr(bill.packaging)} />}
               <Row k={`GST (${db.settings.taxPercent}%)`} v={inr(bill.tax)} />

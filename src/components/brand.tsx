@@ -1,5 +1,6 @@
 import { animate, motion, useMotionValue, useReducedMotion, useTransform } from "framer-motion";
 import { useEffect } from "react";
+import { HeroBackdrop } from "@/components/shop/BirthdayDecor";
 import { DeliveryMarks } from "@/components/shop/delivery-marks";
 import { cn } from "@/lib/utils";
 
@@ -59,21 +60,8 @@ export function LoadingScreen({
       role="status"
       aria-label="Loading Grizzly Pizzeria"
     >
-      <motion.span
-        aria-hidden
-        className="absolute size-72 rounded-full bg-secondary/30 blur-3xl sm:size-96"
-        initial={{ scale: 0.6, opacity: 0 }}
-        animate={reduce ? { scale: 1, opacity: 0.7 } : { scale: [0.75, 1.12, 0.96], opacity: [0, 0.9, 0.6] }}
-        transition={reduce ? { duration: 0.4 } : { duration: 2.2, ease: EASE, repeat: Infinity, repeatType: "mirror" }}
-      />
-      <motion.span
-        aria-hidden
-        className="absolute size-52 rounded-full border border-secondary/45 sm:size-64"
-        initial={{ scale: 0.45, opacity: 0 }}
-        animate={reduce ? { scale: 1, opacity: 0.4 } : { scale: [0.6, 1.28], opacity: [0.6, 0] }}
-        transition={reduce ? { duration: 0.4 } : { duration: 1.8, ease: EASE, repeat: Infinity }}
-      />
-      <div className="relative flex max-h-full w-full max-w-[18.5rem] flex-col items-center gap-6 px-6 sm:max-w-sm sm:gap-7">
+      <HeroBackdrop splash />
+      <div className="relative z-10 flex max-h-full w-full max-w-[18.5rem] flex-col items-center gap-6 px-6 sm:max-w-sm sm:gap-7">
         <motion.div
           initial={{ opacity: 0, scale: 0.72, y: 28 }}
           animate={

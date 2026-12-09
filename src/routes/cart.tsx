@@ -9,7 +9,7 @@ import { PageHead, ShopLayout, seo } from "@/components/shop/ShopLayout";
 import { useDB, useSession } from "@/services/store";
 import { applyCoupon, clearCoupon, setQty } from "@/services/api";
 import { resolveLineImage } from "@/lib/menu-images";
-import { billOptions, cartSubtotal, computeBill, inr, validateCoupon } from "@/services/pricing";
+import { billOptions, birthdayDuoHint, cartSubtotal, computeBill, inr, validateCoupon } from "@/services/pricing";
 
 export const Route = createFileRoute("/cart")({
   head: () =>
@@ -25,7 +25,8 @@ function CartPage() {
   const found = db.coupons.find((c) => c.code === s.couponCode) ?? null;
   const check = found ? validateCoupon(found, subtotal, Date.now()) : null;
   const coupon = found && check?.ok ? found : null;
-  const bill = computeBill(s.cart, db.loyalty, step, billOptions(db.settings, coupon));
+  const bill = computeBill(s.cart, db.loyalty, step, billOptions(db.settings, coupon, db.menu));
+  const duoHint = birthdayDuoHint(s.cart, db.menu);
   const [code, setCode] = useState(s.couponCode ?? "");
   const short = Math.max(0, db.settings.minimumOrder - subtotal);
   return (
@@ -127,6 +128,10 @@ function CartPage() {
             {bill.couponDiscount > 0 && (
               <Row k={`Coupon · ${coupon?.code}`} v={`- ${inr(bill.couponDiscount)}`} />
             )}
+            {bill.birthdayDiscount > 0 && (
+              <Row k="Birthday duo" v={`- ${inr(bill.birthdayDiscount)}`} />
+            )}
+            {duoHint && <p className="mb-2 text-xs font-semibold text-primary">{duoHint}</p>}
             {bill.packaging > 0 && <Row k="Packaging" v={inr(bill.packaging)} />}
             <Row k={`GST (${db.settings.taxPercent}%)`} v={inr(bill.tax)} />
             <div className="my-3 border-t" />

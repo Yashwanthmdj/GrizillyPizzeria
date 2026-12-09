@@ -1,12 +1,12 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { motion, useReducedMotion, useScroll, useTransform } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import { ArrowRight, Gift, MapPin, QrCode, ShoppingBag, Smile } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { toast } from "sonner";
-import margheritaHero from "@/assets/hero-margherita-circle.webp";
 import { Button } from "@/components/ui/button";
-import { BearMark, EASE, Reveal } from "@/components/brand";
+import { BearMark, Reveal } from "@/components/brand";
 import { AnnouncementRail, AnnouncementStrip } from "@/components/shop/AnnouncementRail";
+import { BirthdayOffer } from "@/components/shop/BirthdayDecor";
 import { WelcomeCrisp } from "@/components/shop/WelcomeCrisp";
 import { ShopLayout, seo } from "@/components/shop/ShopLayout";
 import { MenuCard } from "@/components/shop/MenuCard";
@@ -23,15 +23,13 @@ export const Route = createFileRoute("/")({
   component: Home,
 });
 
-const HEADLINE = ["Big", "slices.", "Bigger", "bite."];
-const TOPPINGS = ["🌿", "🍅", "🧀", "🌶️", "🍄", "🫒"];
 const POINTS = [
+  "Birthday duo · 2 pizzas + fries · Rs 549",
   "100% pure vegetarian",
   "Hand-stretched daily",
   "Wood-fired flavour",
   "Skip the queue",
   "Earn points every bite",
-  "Two Madhapur dens",
   "Fresh dough, made to order",
 ];
 
@@ -90,10 +88,6 @@ function Home() {
   const s = useSession();
   const nav = useNavigate();
   const reduce = useReducedMotion();
-  const ref = useRef<HTMLElement>(null);
-  const { scrollYProgress } = useScroll({ target: ref, offset: ["start start", "end start"] });
-  const y1 = useTransform(scrollYProgress, [0, 1], [0, 140]);
-  const y2 = useTransform(scrollYProgress, [0, 1], [0, -80]);
   const favourites = db.menu.filter((m) => m.veg && m.badge === "Bestseller");
   const readyOrders = s.phone
     ? db.orders.filter((o) => o.phone === s.phone && o.status === "Ready")
@@ -105,80 +99,24 @@ function Home() {
       <AnnouncementStrip />
       <AnnouncementRail />
       <ReadyNotice orders={readyOrders} />
-      <section
-        ref={ref}
-        className="relative overflow-x-clip bg-hero grain text-primary-foreground md:flex md:min-h-[calc(100svh-4rem)] md:items-center"
-      >
-        <div className="mx-auto grid w-full max-w-7xl items-center gap-6 px-4 py-8 sm:gap-8 sm:px-6 sm:py-10 md:grid-cols-2 md:gap-10 md:py-8 lg:gap-14">
-          <motion.div style={{ y: y2 }} className="relative z-10 min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <motion.p
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                className="inline-flex items-center gap-2 rounded-full bg-primary-deep/60 px-3 py-1 text-xs font-semibold text-secondary sm:text-sm"
-              >
-                <BearMark className="h-5 w-auto" /> Live pickup in ~
-                {Math.min(...db.outlets.map((o) => o.waitMinutes))} min
-              </motion.p>
-              <motion.p
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                transition={{ delay: 0.15 }}
-                className="inline-flex items-center gap-2 rounded-full border border-secondary/50 bg-secondary px-3 py-1 text-[11px] font-bold uppercase tracking-[0.16em] text-primary-deep sm:text-xs"
-              >
-                <span className="size-1.5 rounded-full bg-success" aria-hidden />
-                100% Pure Veg
-              </motion.p>
-            </div>
-            <h1 className="mt-4 max-w-full text-[clamp(2.15rem,10vw,5.25rem)] font-bold leading-[0.95]">
-              {HEADLINE.map((w, i) => (
-                <motion.span
-                  key={i}
-                  className="mr-[0.22em] inline-block last:mr-0"
-                  initial={{ opacity: 0, y: 40, rotate: -4 }}
-                  animate={{ opacity: 1, y: 0, rotate: 0 }}
-                  transition={{ delay: 1.1 + i * 0.12, duration: 0.6, ease: EASE }}
-                >
-                  <span className={i >= 2 ? "text-secondary" : ""}>{w}</span>
-                </motion.span>
-              ))}
-            </h1>
-            <motion.p
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 1.65, ease: EASE }}
-              className="mt-5 flex flex-wrap items-center gap-3 text-secondary"
-            >
-              <span className="hidden h-px w-10 bg-secondary/70 sm:block" aria-hidden />
-              <span className="font-display text-[11px] font-semibold uppercase tracking-[0.28em] sm:text-xs">
-                A 100% pure vegetarian kitchen
-              </span>
-              <span className="hidden h-px w-10 bg-secondary/70 sm:block" aria-hidden />
-            </motion.p>
-            <motion.p
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 1.7, ease: EASE }}
-              className="mt-3 max-w-md text-base text-primary-foreground/85 sm:text-lg"
-            >
-              No meat. No egg. No shared fryer. Order ahead, skip the queue, walk out with a box of
-              joy.
-            </motion.p>
-            <motion.div
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 1.85, ease: EASE }}
-              className="mt-5 flex flex-col gap-3 min-[420px]:flex-row sm:mt-7"
-            >
+      <section className="relative flex items-center overflow-x-clip bg-hero grain text-primary-foreground md:min-h-[calc(100svh-8.25rem)]">
+        <BirthdayOffer
+          actions={
+            <>
               <Button
                 variant="hero"
                 size="lg"
-                className="w-full min-[420px]:w-auto"
+                className="h-12 min-w-0 flex-1 px-3 lg:flex-none lg:min-w-44 lg:px-6"
                 onClick={() => nav({ to: s.outletId ? "/menu" : "/outlets" })}
               >
                 Order now <ArrowRight />
               </Button>
-              <Button variant="heroOutline" size="lg" className="w-full min-[420px]:w-auto" asChild>
+              <Button
+                variant="heroOutline"
+                size="lg"
+                className="h-12 min-w-0 flex-1 px-3 lg:flex-none lg:min-w-44 lg:px-6"
+                asChild
+              >
                 <Link to="/outlets">
                   <MapPin />{" "}
                   {s.outletId
@@ -186,51 +124,9 @@ function Home() {
                     : "Choose outlet"}
                 </Link>
               </Button>
-            </motion.div>
-          </motion.div>
-          <motion.div
-            style={{ y: y1 }}
-            className="relative mx-auto aspect-square w-[min(15.5rem,68vw)] sm:w-[min(20rem,52vw)] md:w-[min(26rem,34vw)] lg:w-[min(28rem,32vw)]"
-          >
-            <div
-              className="pointer-events-none absolute inset-[12%] rounded-full bg-primary-deep/45 blur-2xl"
-              aria-hidden
-            />
-            <motion.div
-              className="absolute inset-0"
-              initial={{ scale: 0.86, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={{ duration: 0.75, ease: EASE, delay: reduce ? 0 : 0.2 }}
-            >
-              <motion.img
-                src={margheritaHero}
-                alt="Margherita pizza from Grizzly Pizzeria"
-                width={1000}
-                height={1000}
-                fetchPriority="high"
-                className="size-full object-contain drop-shadow-[0_22px_40px_rgba(0,0,0,0.45)]"
-                {...(reduce ? {} : { animate: { rotate: 360 } })}
-                transition={{ duration: 72, repeat: Infinity, ease: "linear" }}
-              />
-            </motion.div>
-            {!reduce &&
-              TOPPINGS.map((t, i) => (
-                <motion.span
-                  key={i}
-                  aria-hidden
-                  className="absolute z-[1] text-2xl drop-shadow-md sm:text-3xl md:text-4xl"
-                  style={{
-                    left: `${[8, 82, 10, 84, 48, 68][i]}%`,
-                    top: `${[8, 12, 78, 72, 4, 86][i]}%`,
-                  }}
-                  animate={{ y: [0, -14, 0], rotate: [0, 12, 0] }}
-                  transition={{ duration: 3 + i * 0.4, repeat: Infinity, ease: "easeInOut" }}
-                >
-                  {t}
-                </motion.span>
-              ))}
-          </motion.div>
-        </div>
+            </>
+          }
+        />
       </section>
 
       <div

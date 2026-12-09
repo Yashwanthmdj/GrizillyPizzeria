@@ -56,11 +56,11 @@ function Scan() {
   return (
     <div className="mx-auto grid max-w-5xl gap-6 lg:grid-cols-2">
       <section className="rounded-3xl bg-card p-5 shadow-warm">
-        <div className="flex items-center justify-between gap-3">
-          <h1 className="text-3xl font-bold">Scan pickup QR</h1>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-2xl font-bold sm:text-3xl">Scan pickup QR</h1>
           <SyncBadge tick={result ? (result.ok ? result.order.id : result.reason) : "idle"} />
         </div>
-        <div id="qr-reader" className="mt-4 aspect-square overflow-hidden rounded-2xl bg-muted">
+        <div id="qr-reader" className="mx-auto mt-4 h-[min(42dvh,22rem)] w-full max-w-sm overflow-hidden rounded-2xl bg-muted">
           {!cam && (
             <div className="grid size-full place-items-center text-muted-foreground">
               <Camera className="size-16" />
@@ -69,7 +69,7 @@ function Scan() {
         </div>
         <Button
           size="xl"
-          className="mt-4 w-full"
+          className="mt-4 h-12 w-full"
           variant={cam ? "outline" : "default"}
           onClick={() => setCam((c) => !c)}
         >
@@ -84,7 +84,7 @@ function Scan() {
           )}
         </Button>
         <form
-          className="mt-5 flex gap-2"
+          className="mt-5 flex flex-col gap-2 sm:flex-row"
           onSubmit={(e) => {
             e.preventDefault();
             if (manual) check(manual);
@@ -99,9 +99,9 @@ function Scan() {
             onChange={(e) => setManual(e.target.value)}
             inputMode="numeric"
             placeholder="Order number e.g. 142"
-            className="h-14 flex-1 rounded-2xl border-2 border-input bg-background px-4 text-lg outline-none focus:border-ring"
+            className="h-14 w-full rounded-2xl border-2 border-input bg-background px-4 text-lg outline-none focus:border-ring sm:flex-1"
           />
-          <Button size="xl" type="submit">
+          <Button size="xl" type="submit" className="h-14 w-full sm:w-auto">
             Check
           </Button>
         </form>

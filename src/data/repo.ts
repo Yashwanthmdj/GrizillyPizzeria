@@ -13,7 +13,7 @@ import {
   MENU,
   OUTLETS,
 } from "@/services/seed";
-import { cookQueue, minutesPerOrder, waitForNewOrder } from "@/services/wait";
+import { cookQueue, minutesPerOrder, waitForNewOrder, waitForOrder } from "@/services/wait";
 import { buildAnalytics, type Period } from "@/services/analytics";
 import type {
   AttendanceRecord,
@@ -241,6 +241,22 @@ function slimMenuItem(item: MenuItem): MenuItem {
   return item;
 }
 
+/** Cook tickets older than this no longer count toward a customer's wait. */
+const ESTIMATE_WINDOW_MS = 12 * 60 * 60 * 1000;
+
+function withoutReadyEstimate(order: Order): Order {
+  if (order.readyInMinutes == null) return order;
+  const { readyInMinutes: _drop, ...stored } = order;
+  return stored;
+}
+
+function annotateReady(order: Order, cooking: Order[], outlet: Outlet | undefined, now = Date.now()): Order {
+  const fresh = cooking.filter((ticket) => now - ticket.createdAt < ESTIMATE_WINDOW_MS);
+  const raw = waitForOrder(fresh, order.outletId, order.id, minutesPerOrder(outlet));
+  const readyInMinutes = Number.isFinite(raw) ? Math.max(0, Math.round(raw)) : 0;
+  return { ...order, readyInMinutes };
+}
+
 function slimOrder(order: Order): Order {
   let changed = false;
   const lines = order.lines.map((line) => {
@@ -259,6 +275,20 @@ export async function getOrderById(id: string) {
   if (!row) return null;
   const order = parseJson<Order | null>(s(row, "data"), null);
   return order?.id ? order : null;
+}
+
+/** Signed-in customer's own order, with a wait computed from that outlet's cook queue. */
+export async function customerOrderView(auth: AuthSession | null, id: string): Promise<Order> {
+  if (auth?.kind !== "customer" || !auth.phone) throw new Error("Sign in to continue.");
+  const order = await getOrderById(id);
+  const phone = normalizePhone(auth.phone);
+  if (!order || normalizePhone(order.phone) !== phone) throw new Error("Order not found.");
+  const [cooking, outlets] = await Promise.all([
+    loadCookingOrdersForOutlet(order.outletId),
+    loadOutlets(),
+  ]);
+  const outlet = outlets.find((item) => item.id === order.outletId);
+  return slimOrder(annotateReady(order, cooking, outlet));
 }
 
 async function loadCoupons(): Promise<Coupon[]> {
@@ -617,10 +647,14 @@ export async function snapshot(ident: {
     customer?.phone ? loadCustomerByPhone(customer.phone) : Promise.resolve(null),
   ]);
   const menu = menuRaw.map(slimMenuItem);
-  const mine = mineRaw.map(slimOrder);
   // Wait ETA only needs open cook tickets — not the customer's full history.
   const cookByOutlet = await Promise.all(
     outlets.map(async (o) => [o.id, await loadCookingOrdersForOutlet(o.id)] as const),
+  );
+  const outletById = new Map(outlets.map((o) => [o.id, o]));
+  const cookMap = new Map(cookByOutlet);
+  const mine = mineRaw.map((order) =>
+    annotateReady(slimOrder(order), cookMap.get(order.outletId) ?? [], outletById.get(order.outletId)),
   );
   const cookFlat = cookByOutlet.flatMap(([, list]) => list);
   const me = meRow ? [meRow] : [];
@@ -923,6 +957,7 @@ export async function changeCustomerPassword(
 }
 
 export async function saveOrder(order: Order) {
+  const stored = withoutReadyEstimate(order);
   await exec(
     `INSERT INTO orders (id, number, outlet_id, phone, status, created_at, data, checkout_key)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -931,17 +966,39 @@ export async function saveOrder(order: Order) {
        data = excluded.data,
        checkout_key = COALESCE(excluded.checkout_key, orders.checkout_key)`,
     [
-      order.id,
-      order.number,
-      order.outletId,
-      order.phone,
-      order.status,
-      order.createdAt,
-      JSON.stringify(order),
-      order.checkoutKey ?? null,
+      stored.id,
+      stored.number,
+      stored.outletId,
+      stored.phone,
+      stored.status,
+      stored.createdAt,
+      JSON.stringify(stored),
+      stored.checkoutKey ?? null,
     ],
   );
-  publishSync({ kind: "order", order: slimOrder(order) });
+  await publishOrderView(stored);
+}
+
+/** Persist already happened. Publish this ticket and the outlet queue so waits move. */
+async function publishOrderView(order: Order) {
+  try {
+    const [cooking, outlets] = await Promise.all([
+      loadCookingOrdersForOutlet(order.outletId),
+      loadOutlets(),
+    ]);
+    const outlet = outlets.find((item) => item.id === order.outletId);
+    const tickets = cooking.filter((ticket) => countsTowardKitchen(ticket) || ticket.id === order.id);
+    if (!tickets.some((ticket) => ticket.id === order.id)) tickets.push(order);
+    const seen = new Set<string>();
+    for (const ticket of tickets) {
+      if (seen.has(ticket.id)) continue;
+      seen.add(ticket.id);
+      publishSync({ kind: "order", order: slimOrder(annotateReady(ticket, cooking, outlet)) });
+    }
+  } catch (error) {
+    console.error("order sync publish failed", error);
+    publishSync({ kind: "order", order: slimOrder(order) });
+  }
 }
 
 function assertCheckoutKey(key: string) {
@@ -1070,7 +1127,7 @@ export async function placeOrder(auth: AuthSession | null, input: PlaceInput) {
     const check = validateCoupon(coupon, subtotal, Date.now());
     if (!check.ok) throw new Error(check.reason);
   }
-  const bill = computeBill(lines, loyalty, step, billOptions(settings, coupon));
+  const bill = computeBill(lines, loyalty, step, billOptions(settings, coupon, menu));
 
   return serialize(() =>
     placeOrderUnlocked(auth, input, {
@@ -1159,7 +1216,7 @@ export async function placeOrderUnlocked(
       const check = validateCoupon(coupon, subtotal, Date.now());
       if (!check.ok) throw new Error(check.reason);
     }
-    bill = computeBill(lines, loyalty, step, billOptions(settings, coupon));
+    bill = computeBill(lines, loyalty, step, billOptions(settings, coupon, menuLive));
   } else {
     // Fast re-check availability without rebuilding the bill.
     const menuLive = await loadMenu();
@@ -1450,7 +1507,7 @@ export async function validateCheckout(
     const check = validateCoupon(coupon, subtotal, Date.now());
     if (!check.ok) throw new Error(check.reason);
   }
-  const bill = computeBill(lines, loyalty, step, billOptions(settings, coupon));
+  const bill = computeBill(lines, loyalty, step, billOptions(settings, coupon, menu));
   const priceChanged = lines.some((line, i) => line.unitPrice !== input.cart[i]?.unitPrice);
   return {
     ok: true as const,

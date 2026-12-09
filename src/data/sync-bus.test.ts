@@ -57,6 +57,15 @@ describe("sync-bus", () => {
     // oldest retained is 2; asking from 0 means the first event fell out of the ring.
     expect(changesSince(0).gap).toBe(true);
     expect(changesSince(1000).events.map((e) => e.v)).toEqual([1001]);
+    expect(changesSince(1000).gap).toBe(false);
+  });
+
+  it("treats a cursor ahead of this process as a gap so clients resync", () => {
+    publishSync({ kind: "menu.delete", id: "m1" });
+    const ahead = changesSince(50);
+    expect(ahead.gap).toBe(true);
+    expect(ahead.events).toEqual([]);
+    expect(ahead.version).toBe(1);
   });
 
   it("notifies subscribers without holding state beyond the ring", () => {

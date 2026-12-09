@@ -27,6 +27,7 @@ import {
   placeOrderFn,
   validateCheckoutFn,
   confirmRazorpayPaymentFn,
+  getCustomerOrderFn,
   resumeRazorpayCheckoutFn,
   startRazorpayCheckoutFn,
   verifyRazorpayPaymentFn,
@@ -306,10 +307,21 @@ export async function startRazorpayCheckout(input: {
   });
   rememberOrder(session.orderId);
   if (session.alreadyPaid) finishPaidCheckout(session.orderId);
-  // Keep My Orders populated even if the next sync is slow.
-  const local = getDB().orders.find((o) => o.id === session.orderId);
-  if (local) upsertLocalOrder(local);
+  // The tracking page reads the order from memory. Load it before Razorpay opens.
+  try {
+    await getCustomerOrder(session.orderId);
+  } catch {
+    /* The order page retries with the signed-in phone. */
+  }
   return session;
+}
+
+/** Authoritative order for the signed-in phone, including the live wait. */
+export async function getCustomerOrder(orderId: string) {
+  const order = await getCustomerOrderFn({ data: { orderId } });
+  upsertLocalOrder(order);
+  rememberOrder(order.id);
+  return order;
 }
 
 export async function resumeRazorpayCheckout(orderId: string) {
@@ -331,9 +343,11 @@ export async function verifyRazorpayPayment(input: {
 }
 
 export async function confirmRazorpayPayment(orderId: string) {
-  const result = await confirmRazorpayPaymentFn({ data: { orderId } });
-  if (result.paid) finishPaidCheckout(result.orderId);
-  return result;
+  const order = await confirmRazorpayPaymentFn({ data: { orderId } });
+  upsertLocalOrder(order);
+  rememberOrder(order.id);
+  if (order.paid) finishPaidCheckout(order.id);
+  return order;
 }
 
 export async function fetchPaymentStatus(orderId: string) {

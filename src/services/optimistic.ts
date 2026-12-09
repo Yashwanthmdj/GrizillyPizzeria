@@ -73,6 +73,9 @@ export function preferOrder(a: Order, b: Order): Order {
   const aAt = a.history[a.history.length - 1]?.at ?? a.createdAt;
   const bAt = b.history[b.history.length - 1]?.at ?? b.createdAt;
   if (bAt !== aAt) return bAt > aAt ? stripPending(b) : stripPending(a);
+  // Payment confirmation does not append history, so a paid copy must beat
+  // an unpaid copy of the same status or a stale snapshot hides a paid order.
+  if (a.paid !== b.paid) return stripPending(a.paid ? a : b);
   const rank = (s: OrderStatus) =>
     ["Placed", "Accepted", "Preparing", "Ready", "Collected", "Rejected"].indexOf(s);
   return rank(b.status) >= rank(a.status) ? stripPending(b) : stripPending(a);

@@ -7,6 +7,7 @@ import { PageHead, ShopLayout, seo } from "@/components/shop/ShopLayout";
 import { useDB, useSession } from "@/services/store";
 import { reorder, signOutCustomer } from "@/services/api";
 import { inr } from "@/services/pricing";
+import type { Order } from "@/services/types";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/orders")({
@@ -15,12 +16,23 @@ export const Route = createFileRoute("/orders")({
 });
 
 function when(at: number) {
+  if (!Number.isFinite(at)) return "";
   return new Date(at).toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
     day: "numeric",
     month: "short",
     hour: "numeric",
     minute: "2-digit",
   });
+}
+
+function trackLine(o: Order) {
+  if (o.payment === "online" && !o.paid) return "Waiting for payment";
+  if (o.status === "Ready") return "Ready for pickup";
+  if (o.status === "Collected" || o.status === "Rejected") return null;
+  if (typeof o.readyInMinutes !== "number" || !Number.isFinite(o.readyInMinutes)) return null;
+  if (o.readyInMinutes <= 0) return "Any minute";
+  return `About ${o.readyInMinutes} min`;
 }
 
 function Orders() {
@@ -45,7 +57,9 @@ function Orders() {
             </Button>
           </div>
         )}
-        {mine.map((o, i) => (
+        {mine.map((o, i) => {
+          const pace = trackLine(o);
+          return (
           <Reveal key={o.id} delay={Math.min(i, 6) * 0.04}>
             <div className="rounded-3xl bg-card p-4 shadow-warm sm:p-5">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
@@ -75,6 +89,7 @@ function Orders() {
                     </div>
                     <p className="mt-1 text-sm text-muted-foreground">
                       {when(o.createdAt)} · {inr(o.total)}
+                      {pace ? ` · ${pace}` : ""}
                     </p>
                   </div>
                   <ChevronRight className="mt-1 hidden size-5 shrink-0 text-muted-foreground sm:mt-0 sm:block" />
@@ -98,7 +113,8 @@ function Orders() {
               </div>
             </div>
           </Reveal>
-        ))}
+          );
+        })}
         {s.phone && (
           <button
             onClick={signOutCustomer}

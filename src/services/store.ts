@@ -257,17 +257,16 @@ function applySyncEvent(event: SyncEvent) {
 }
 
 function mergeOrders(server: Order[], myOrderIds: string[], local: Order[]) {
+  const localById = new Map(local.map((o) => [o.id, o]));
   const byId = new Map<string, Order>();
   for (const o of server) {
-    if (!removedOrderIds.has(o.id)) byId.set(o.id, o);
+    if (removedOrderIds.has(o.id)) continue;
+    const existing = localById.get(o.id);
+    byId.set(o.id, existing ? preferOrder(existing, o) : o);
   }
   for (const o of local) {
-    if (o.pendingSync) {
-      const serverOrder = byId.get(o.id);
-      byId.set(o.id, serverOrder ? preferOrder(o, serverOrder) : o);
-      continue;
-    }
-    if (myOrderIds.includes(o.id) && !byId.has(o.id) && !removedOrderIds.has(o.id)) byId.set(o.id, o);
+    if (removedOrderIds.has(o.id) || byId.has(o.id)) continue;
+    if (o.pendingSync || myOrderIds.includes(o.id)) byId.set(o.id, o);
   }
   return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt || b.number - a.number);
 }
@@ -289,7 +288,10 @@ export async function refreshShop() {
         orders: mergeOrders(snap.orders, previous.myOrders, [...pending, ...db.orders]),
       };
       if (typeof snap.syncVersion === "number") {
-        syncVersion = Math.max(syncVersion, snap.syncVersion);
+        // After a restart the server cursor is lower. Keeping the old one
+        // makes every new kitchen event look stale.
+        if (snap.syncVersion < syncVersion) syncVersion = snap.syncVersion;
+        else syncVersion = Math.max(syncVersion, snap.syncVersion);
       }
 
       const serverPhone = auth.phone;
@@ -327,6 +329,7 @@ export async function pullSync() {
       const batch = await getSyncFn({ data: { since } });
       if (seq !== syncSeq) return; // superseded
       if (batch.resync) {
+        if (typeof batch.version === "number" && batch.version < syncVersion) syncVersion = batch.version;
         await refreshShop();
         return;
       }
@@ -405,8 +408,15 @@ function openSse() {
       }
     });
 
-    es.addEventListener("resync", () => {
+    es.addEventListener("resync", (msg) => {
       markLive();
+      try {
+        const payload = JSON.parse((msg as MessageEvent).data) as { version?: number };
+        if (typeof payload.version === "number") syncVersion = payload.version;
+        else syncVersion = 0;
+      } catch {
+        syncVersion = 0;
+      }
       void refreshShop();
     });
 

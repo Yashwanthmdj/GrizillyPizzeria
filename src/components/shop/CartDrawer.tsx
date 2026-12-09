@@ -10,6 +10,7 @@ import { resolveLineImage } from "@/lib/menu-images";
 import {
   billOptions,
   cartSubtotal,
+  birthdayDuoHint,
   computeBill,
   inr,
   itemPrice,
@@ -25,7 +26,8 @@ export function CartDrawer() {
   const step = db.loyalty.steps.find((x) => x.id === s.redeemStepId) ?? null;
   const found = db.coupons.find((c) => c.code === s.couponCode) ?? null;
   const coupon = found && validateCoupon(found, subtotal, Date.now()).ok ? found : null;
-  const bill = computeBill(s.cart, db.loyalty, step, billOptions(db.settings, coupon));
+  const bill = computeBill(s.cart, db.loyalty, step, billOptions(db.settings, coupon, db.menu));
+  const duoHint = birthdayDuoHint(s.cart, db.menu);
   const hasDip = s.cart.some(
     (l) => db.menu.find((m) => m.id === l.itemId)?.category === "Dips",
   );
@@ -191,6 +193,13 @@ export function CartDrawer() {
                     </>
                   ) : null}
                 </div>
+                {duoHint && <p className="mb-2 text-xs font-semibold text-primary">{duoHint}</p>}
+                {bill.birthdayDiscount > 0 && (
+                  <div className="flex justify-between text-sm">
+                    <span>Birthday duo</span>
+                    <span>- {inr(bill.birthdayDiscount)}</span>
+                  </div>
+                )}
                 {bill.packaging > 0 && (
                   <div className="flex justify-between text-sm">
                     <span>Packaging</span>

@@ -83,8 +83,10 @@ export function changesSince(since: number): {
   gap: boolean;
 } {
   if (since < 0) since = 0;
+  // A restart resets the in-memory cursor. Clients still holding the old
+  // cursor must resync or every later kitchen update is ignored.
   if (since > version) {
-    return { version, events: [], gap: false };
+    return { version, events: [], gap: true };
   }
   if (buffer.length === 0) {
     return { version, events: [], gap: since > 0 && since < version };

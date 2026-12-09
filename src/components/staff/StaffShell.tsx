@@ -45,23 +45,54 @@ export function StaffShell({
           dark ? "bg-card" : "bg-primary text-primary-foreground",
         )}
       >
-        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-2 px-3 py-3 sm:gap-3 sm:px-4">
-          <Link to="/" className="h-9">
-            <Logo className={cn("h-full", dark && "rounded-lg bg-primary px-2 py-1")} />
-          </Link>
-          <span className="rounded-full bg-secondary px-3 py-1 text-xs font-bold text-primary-deep">
-            {area === "kitchen" ? "Kitchen" : "Owner"}
-          </span>
-          <nav
-            className="no-scrollbar -mx-1 flex max-w-full flex-1 gap-1 overflow-x-auto"
-            aria-label={`${area} navigation`}
-          >
+        <div className="mx-auto max-w-[1600px] px-3 py-2 sm:px-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link to="/" className="h-9 shrink-0">
+              <Logo className={cn("h-full", dark && "rounded-lg bg-primary px-2 py-1")} />
+            </Link>
+            <span className="rounded-full bg-secondary px-3 py-1 text-xs font-bold text-primary-deep">
+              {area === "kitchen" ? "Kitchen" : "Owner"}
+            </span>
+            <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+              {area === "kitchen" && s.staff.role === "owner" && (
+                <select
+                  value={kOutlet}
+                  onChange={(e) => setSession((x) => ({ ...x, kitchenOutlet: e.target.value }))}
+                  aria-label="Kitchen outlet"
+                  className="h-11 max-w-[46vw] rounded-full border-2 border-input bg-background px-3 text-sm font-semibold"
+                >
+                  {db.outlets.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.short}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {area === "kitchen" && s.staff.role === "kitchen" && (
+                <span className="truncate text-sm font-semibold">
+                  {db.outlets.find((o) => o.id === kOutlet)?.short}
+                </span>
+              )}
+              <Button
+                variant={dark ? "outline" : "secondary"}
+                size="sm"
+                className="h-11 shrink-0"
+                onClick={() => {
+                  staffLogout();
+                  navigate({ to: "/" });
+                }}
+              >
+                <LogOut /> Log out
+              </Button>
+            </div>
+          </div>
+          <nav className="mt-2 flex flex-wrap gap-1.5" aria-label={`${area} navigation`}>
             {nav.map((n) => (
               <Link
                 key={n.to}
                 to={n.to}
                 activeOptions={{ exact: true }}
-                className="shrink-0 rounded-full px-3 py-2 text-sm font-semibold opacity-80 transition hover:opacity-100 sm:px-4 sm:py-2.5"
+                className="inline-flex h-11 items-center rounded-full px-3.5 text-sm font-semibold opacity-80 transition hover:opacity-100"
                 activeProps={{
                   className: cn(
                     "!opacity-100",
@@ -73,37 +104,6 @@ export function StaffShell({
               </Link>
             ))}
           </nav>
-          <div className="ml-auto flex items-center gap-2">
-            {area === "kitchen" && s.staff.role === "owner" && (
-              <select
-                value={kOutlet}
-                onChange={(e) => setSession((x) => ({ ...x, kitchenOutlet: e.target.value }))}
-                aria-label="Kitchen outlet"
-                className="h-11 rounded-full border-2 border-input bg-background px-3 text-sm font-semibold"
-              >
-                {db.outlets.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.short}
-                  </option>
-                ))}
-              </select>
-            )}
-            {area === "kitchen" && s.staff.role === "kitchen" && (
-              <span className="text-sm font-semibold">
-                {db.outlets.find((o) => o.id === kOutlet)?.short}
-              </span>
-            )}
-            <Button
-              variant={dark ? "outline" : "secondary"}
-              size="sm"
-              onClick={() => {
-                staffLogout();
-                navigate({ to: "/" });
-              }}
-            >
-              <LogOut /> Log out
-            </Button>
-          </div>
         </div>
       </header>
       <motion.main
