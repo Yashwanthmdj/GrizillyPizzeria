@@ -16,6 +16,16 @@ import {
   createOutletFn,
   sendMarketingCampaignFn,
   setMarketingConsentFn,
+  getWhatsAppMarketingDashboardFn,
+  previewWhatsAppAudienceFn,
+  createWhatsAppCampaignDraftFn,
+  dispatchWhatsAppCampaignFn,
+  testWhatsAppMarketingFn,
+  reconcileWhatsAppOptOutsFn,
+  addWhatsAppSuppressionFn,
+  optOutWhatsAppCustomerFn,
+  retryWhatsAppOptOutInteraktSyncFn,
+  removeWhatsAppSuppressionFn,
   deleteCouponFn,
   deleteMenuItemFn,
   deleteOrderFn,
@@ -24,7 +34,6 @@ import {
   loadProductFn,
   markCounterCollectedFn,
   paymentStatusFn,
-  placeOrderFn,
   validateCheckoutFn,
   confirmRazorpayPaymentFn,
   getCustomerOrderFn,
@@ -50,6 +59,12 @@ import {
   verifyScanFn,
 } from "@/services/rpc";
 import { cartSubtotal, unitPrice, validateCoupon } from "./pricing";
+import {
+  clearCheckoutAttempt,
+  resolveCheckoutAttempt,
+  rotateCheckoutAttempt,
+  type CheckoutAttemptRecord,
+} from "./checkout-attempt";
 import {
   confirmedOrder,
   optimisticLineReady,
@@ -166,6 +181,7 @@ export async function registerCustomer(input: {
   email: string;
   phone: string;
   password: string;
+  waMarketingConsent?: boolean;
 }) {
   const user = await registerCustomerFn({ data: input });
   setSession((s) => ({ ...s, phone: user.phone, customerName: user.name, signedOut: false }));
@@ -174,7 +190,11 @@ export async function registerCustomer(input: {
 }
 
 /** Simple name + phone sign-in / checkout identity. */
-export async function identifyCustomer(input: { name: string; phone: string }) {
+export async function identifyCustomer(input: {
+  name: string;
+  phone: string;
+  waMarketingConsent?: boolean;
+}) {
   const user = await identifyCustomerFn({ data: input });
   setSession((s) => ({ ...s, phone: user.phone, customerName: user.name, signedOut: false }));
   await bump();
@@ -199,6 +219,71 @@ export async function sendWhatsAppMarketingCampaign(input: {
   return sendMarketingCampaignFn({ data: input });
 }
 
+export async function getWhatsAppMarketingDashboard() {
+  return getWhatsAppMarketingDashboardFn();
+}
+
+export async function previewWhatsAppAudience(input: {
+  audience: "all_eligible" | "repeat" | "new" | "inactive" | "high_value" | "selected";
+  selectedPhones?: string[];
+  highValueMinInr?: number;
+  inactiveDays?: number;
+}) {
+  return previewWhatsAppAudienceFn({ data: input });
+}
+
+export async function createWhatsAppCampaignDraft(input: {
+  kind: "marketing" | "campaign";
+  title: string;
+  promotionalOffer?: string;
+  campaignName?: string;
+  exclusiveOffer?: string;
+  offerExpiryDate?: string;
+  audience: "all_eligible" | "repeat" | "new" | "inactive" | "high_value" | "selected";
+  selectedPhones?: string[];
+  highValueMinInr?: number;
+  inactiveDays?: number;
+}) {
+  return createWhatsAppCampaignDraftFn({ data: input });
+}
+
+export async function dispatchWhatsAppCampaign(campaignId: string, confirmToken: string) {
+  return dispatchWhatsAppCampaignFn({ data: { campaignId, confirmToken } });
+}
+
+export async function testWhatsAppMarketing(input: {
+  phone: string;
+  kind: "marketing" | "campaign";
+  promotionalOffer?: string;
+  campaignName?: string;
+  exclusiveOffer?: string;
+  offerExpiryDate?: string;
+}) {
+  return testWhatsAppMarketingFn({ data: input });
+}
+
+export async function reconcileWhatsAppOptOuts(note: string) {
+  return reconcileWhatsAppOptOutsFn({ data: { note } });
+}
+
+export async function addWhatsAppSuppression(phone: string, reason: string) {
+  return addWhatsAppSuppressionFn({ data: { phone, reason } });
+}
+
+export async function optOutWhatsAppCustomer(phone: string, reason?: string) {
+  return optOutWhatsAppCustomerFn({
+    data: { phone, ...(reason ? { reason } : {}) },
+  });
+}
+
+export async function retryWhatsAppOptOutInteraktSync(phone: string) {
+  return retryWhatsAppOptOutInteraktSyncFn({ data: { phone } });
+}
+
+export async function removeWhatsAppSuppression(phone: string) {
+  return removeWhatsAppSuppressionFn({ data: { phone } });
+}
+
 export function signOutCustomer() {
   void customerLogoutFn();
   setSession((s) => ({ ...s, phone: null, customerName: null, signedOut: true }));
@@ -220,11 +305,13 @@ function checkoutPayload(input: { name: string; notes?: string | undefined; sche
     outletId: s.outletId,
     redeemStepId: s.redeemStepId,
     couponCode: s.couponCode,
-    checkoutKey: checkoutKeyFor(s, input),
+    // Per-attempt key (not a pure cart hash) so a prior paid cart cannot reopen that order.
+    checkoutKey: onlineCheckoutKeyFor(s, input),
   };
 }
 
-function checkoutKeyFor(
+/** Stable cart+options fingerprint for detecting mid-checkout edits (not a DB key). */
+function cartContentFingerprint(
   s: ReturnType<typeof getSession>,
   input: { name: string; notes?: string | undefined },
 ) {
@@ -247,7 +334,37 @@ function checkoutKeyFor(
     hash ^= raw.charCodeAt(i);
     hash = Math.imul(hash, 16777619);
   }
-  return `chk_${(hash >>> 0).toString(36).padStart(7, "0")}_${raw.length.toString(36)}`;
+  return `${(hash >>> 0).toString(36)}_${raw.length.toString(36)}`;
+}
+
+/** @deprecated content-hash key — kept only for counter singleFlight grouping. */
+function checkoutKeyFor(
+  s: ReturnType<typeof getSession>,
+  input: { name: string; notes?: string | undefined },
+) {
+  return `chk_${cartContentFingerprint(s, input)}`;
+}
+
+/** In-memory mirror of persisted attempt (SSR-safe); localStorage survives refresh/tabs. */
+let onlineCheckoutAttempt: CheckoutAttemptRecord | null = null;
+
+function onlineCheckoutKeyFor(
+  s: ReturnType<typeof getSession>,
+  input: { name: string; notes?: string | undefined },
+) {
+  const fingerprint = cartContentFingerprint(s, input);
+  onlineCheckoutAttempt = resolveCheckoutAttempt(fingerprint, Date.now(), onlineCheckoutAttempt);
+  return onlineCheckoutAttempt.key;
+}
+
+/** Force a brand-new checkout key (returning customer / stale completed session recovery). */
+function rotateOnlineCheckoutAttempt(
+  s: ReturnType<typeof getSession>,
+  input: { name: string; notes?: string | undefined },
+) {
+  const fingerprint = cartContentFingerprint(s, input);
+  onlineCheckoutAttempt = rotateCheckoutAttempt(fingerprint);
+  return onlineCheckoutAttempt.key;
 }
 
 function rememberOrder(orderId: string) {
@@ -258,6 +375,9 @@ function rememberOrder(orderId: string) {
 }
 
 function finishPaidCheckout(orderId: string) {
+  onlineCheckoutAttempt = null;
+  clearCheckoutAttempt();
+  counterCheckoutAttemptKey = null;
   setSession((ss) => ({
     ...ss,
     cart: [],
@@ -297,16 +417,40 @@ export async function startRazorpayCheckout(input: {
   scheduledFor?: number | undefined;
 }) {
   await validateCheckoutCart();
-  const { notes, scheduledFor, ...rest } = checkoutPayload(input);
-  const session = await startRazorpayCheckoutFn({
-    data: {
-      ...rest,
-      ...(notes ? { notes } : {}),
-      ...(scheduledFor ? { scheduledFor } : {}),
-    },
-  });
+
+  const startOnce = async () => {
+    const { notes, scheduledFor, ...rest } = checkoutPayload(input);
+    return startRazorpayCheckoutFn({
+      data: {
+        ...rest,
+        ...(notes ? { notes } : {}),
+        ...(scheduledFor ? { scheduledFor } : {}),
+      },
+    });
+  };
+
+  let session;
+  try {
+    session = await startOnce();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    // Stale content-hash / completed checkout key from a prior visit: mint a fresh key and retry once.
+    // Does not clear login, myOrders, or other persistent session state.
+    if (/already completed|place a new order/i.test(message)) {
+      rotateOnlineCheckoutAttempt(getSession(), input);
+      session = await startOnce();
+    } else {
+      throw err;
+    }
+  }
+
   rememberOrder(session.orderId);
-  if (session.alreadyPaid) finishPaidCheckout(session.orderId);
+  if (session.alreadyPaid) {
+    // Only recent same-attempt captures — never historical Collected tickets (server-enforced).
+    finishPaidCheckout(session.orderId);
+  } else {
+    // Keep attempt key so dismiss → Pay again reuses the PENDING Razorpay order (duplicate protection).
+  }
   // The tracking page reads the order from memory. Load it before Razorpay opens.
   try {
     await getCustomerOrder(session.orderId);
@@ -369,43 +513,17 @@ function newCheckoutAttemptKey() {
   return `chk_${uid()}${uid()}`.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40);
 }
 
-export async function placeOrder(input: {
+/** Retired client entry: online orders must use startOnlineCheckout / Razorpay verify. */
+export async function placeOrder(_input: {
   payment: "online";
   name: string;
   notes?: string | undefined;
   scheduledFor?: number | undefined;
-}) {
-  const s = getSession();
-  const dedupeKey = checkoutKeyFor(s, input);
-  if (!counterCheckoutAttemptKey) counterCheckoutAttemptKey = newCheckoutAttemptKey();
-  const attemptKey = counterCheckoutAttemptKey;
-  return singleFlight(`place:${dedupeKey}`, async () => {
-    await validateCheckoutCart();
-    const live = getSession();
-    const order = await placeOrderFn({
-      data: {
-        payment: input.payment,
-        name: input.name,
-        notes: input.notes,
-        scheduledFor: input.scheduledFor,
-        cart: live.cart,
-        outletId: live.outletId,
-        redeemStepId: live.redeemStepId,
-        couponCode: live.couponCode,
-        checkoutKey: attemptKey,
-      },
-    });
-    counterCheckoutAttemptKey = null;
-    setSession((ss) => ({
-      ...ss,
-      cart: [],
-      redeemStepId: null,
-      couponCode: null,
-      myOrders: [order.id, ...ss.myOrders.filter((id) => id !== order.id)],
-    }));
-    upsertLocalOrder(order);
-    return order;
-  });
+}): Promise<never> {
+  void _input;
+  throw new Error(
+    "Direct placeOrder is disabled. Use Pay Online checkout so Razorpay can verify payment.",
+  );
 }
 
 export async function reorder(orderId: string) {

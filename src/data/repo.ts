@@ -51,6 +51,7 @@ import {
   phoneIssue,
   usernameIssue,
 } from "@/lib/customer-auth";
+import { enqueueContactSyncSafe } from "./interakt-contact-sync";
 import { enqueueOrderConfirmationSafe } from "./whatsapp-outbox";
 import type { AuthSession } from "./session";
 import { getSyncVersion, publishSync } from "./sync-bus";
@@ -840,6 +841,8 @@ export async function registerCustomer(input: {
   email: string;
   phone: string;
   password: string;
+  /** Optional explicit opt-in only — never default true. */
+  waMarketingConsent?: boolean | undefined;
 }) {
   await ensureSeed();
   requireIdentity(usernameIssue(input.username));
@@ -861,17 +864,28 @@ export async function registerCustomer(input: {
     if (takenUser.rows.length) throw new Error("That username is already registered.");
     const takenEmail = await exec("SELECT phone FROM customers WHERE lower(email) = ?", [email]);
     if (takenEmail.rows.length) throw new Error("That email is already registered. Sign in.");
+    const consent = input.waMarketingConsent === true;
     try {
       await exec(
-        `INSERT INTO customers (phone, name, username, email, password_hash, points, lifetime_points, visits, streak, history, failed_attempts, credential_version)
-         VALUES (?, ?, ?, ?, ?, 0, 0, 0, 0, '[]', 0, 1)`,
-        [phone, username, username, email, passwordHash],
+        `INSERT INTO customers (phone, name, username, email, password_hash, points, lifetime_points, visits, streak, history, failed_attempts, credential_version, wa_marketing_consent, wa_marketing_consent_at, wa_marketing_consent_source)
+         VALUES (?, ?, ?, ?, ?, 0, 0, 0, 0, '[]', 0, 1, ?, ?, ?)`,
+        [
+          phone,
+          username,
+          username,
+          email,
+          passwordHash,
+          consent ? 1 : 0,
+          consent ? Date.now() : null,
+          consent ? "register" : null,
+        ],
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
       if (/unique/i.test(message)) throw new Error("That phone, email or username is already registered.");
       throw error;
     }
+    enqueueContactSyncSafe(phone);
     return { phone, name: username, username, credentialVersion: 1 };
   });
 }
@@ -880,7 +894,12 @@ export async function registerCustomer(input: {
  * Simple shopper identify: name + phone only (no password).
  * Creates the customer on first visit and reuses them by phone for visit tracking.
  */
-export async function identifyCustomer(input: { name: string; phone: string }) {
+export async function identifyCustomer(input: {
+  name: string;
+  phone: string;
+  /** Optional explicit opt-in only — never default true; ignored when already registered unless true. */
+  waMarketingConsent?: boolean | undefined;
+}) {
   await ensureSeed();
   const name = input.name.trim();
   if (name.length < 2) throw new Error("Enter your name.");
@@ -896,8 +915,20 @@ export async function identifyCustomer(input: { name: string; phone: string }) {
       [phone],
     );
     const row = existing.rows[0];
+    const consent = input.waMarketingConsent === true;
     if (row) {
       await exec("UPDATE customers SET name = ? WHERE phone = ?", [name, phone]);
+      if (consent) {
+        const { isSuppressed } = await import("./wa-marketing");
+        if (!(await isSuppressed(phone))) {
+          await exec(
+            `UPDATE customers SET wa_marketing_consent = 1, wa_marketing_consent_at = ?, wa_marketing_consent_source = ?
+             WHERE phone = ? AND wa_marketing_consent = 0`,
+            [Date.now(), "checkout_identify", phone],
+          );
+        }
+      }
+      enqueueContactSyncSafe(phone);
       return {
         phone,
         name,
@@ -909,18 +940,20 @@ export async function identifyCustomer(input: { name: string; phone: string }) {
     const username = `g_${phone}`;
     try {
       await exec(
-        `INSERT INTO customers (phone, name, username, email, password_hash, points, lifetime_points, visits, streak, history, failed_attempts, credential_version)
-         VALUES (?, ?, ?, NULL, ?, 0, 0, 0, 0, '[]', 0, 1)`,
-        [phone, name, username, passwordHash],
+        `INSERT INTO customers (phone, name, username, email, password_hash, points, lifetime_points, visits, streak, history, failed_attempts, credential_version, wa_marketing_consent, wa_marketing_consent_at, wa_marketing_consent_source)
+         VALUES (?, ?, ?, NULL, ?, 0, 0, 0, 0, '[]', 0, 1, ?, ?, ?)`,
+        [phone, name, username, passwordHash, consent ? 1 : 0, consent ? Date.now() : null, consent ? "checkout_identify" : null],
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
       if (/unique/i.test(message)) {
         await exec("UPDATE customers SET name = ? WHERE phone = ?", [name, phone]);
+        enqueueContactSyncSafe(phone);
         return { phone, name, username, credentialVersion: 1 };
       }
       throw error;
     }
+    enqueueContactSyncSafe(phone);
     return { phone, name, username, credentialVersion: 1 };
   });
 }
@@ -1066,8 +1099,9 @@ export async function grantOrderBenefits(order: Order, extra?: Partial<Order>) {
     }
   }
   const next: Order = { ...order, ...extra, benefitsApplied: true };
+  // Persist + sync publish first so customer/kitchen see the paid order before WhatsApp.
   await saveOrder(next);
-  // Best-effort. A missing template or a down provider must not undo the order.
+  // Fire-and-forget outbox. Never await — checkout/payment paths must not wait on Interakt.
   enqueueOrderConfirmationSafe({
     orderId: next.id,
     phone: next.phone,
@@ -1075,6 +1109,8 @@ export async function grantOrderBenefits(order: Order, extra?: Partial<Order>) {
     orderNumber: next.number,
     orderTotal: next.total,
   });
+  // Contact traits update is async and never awaited on the payment path.
+  enqueueContactSyncSafe(next.phone);
   return next;
 }
 
@@ -1115,9 +1151,6 @@ export async function placeOrder(auth: AuthSession | null, input: PlaceInput) {
     lineStatus: "queued" as const,
   }));
   const subtotal = cartSubtotal(lines);
-  if (subtotal < settings.minimumOrder) {
-    throw new Error(`Minimum order is Rs ${settings.minimumOrder.toLocaleString("en-IN")}.`);
-  }
   let step = loyalty.steps.find((x) => x.id === input.redeemStepId) ?? null;
   if (step && (customer?.points ?? 0) < step.points) step = null;
   const coupon = input.couponCode
@@ -1159,13 +1192,25 @@ export async function placeOrderUnlocked(
     throw new Error("Online orders are confirmed only after Razorpay verifies the payment.");
   }
 
-  // Idempotent retry: same checkoutKey → same order (no duplicate).
+  // Idempotent retry: same checkoutKey → same unpaid in-flight order (no duplicate).
+  // Never return a paid / Collected / QR-issued historical ticket for a new purchase.
   if (input.checkoutKey) {
     assertCheckoutKey(input.checkoutKey);
     const existing = await orderByCheckoutKey(input.checkoutKey);
     if (existing) {
       if (existing.phone !== phone) {
         throw new Error("Checkout session is invalid. Refresh and try again.");
+      }
+      const terminal =
+        existing.paid ||
+        existing.paymentStatus === "PAID" ||
+        existing.status === "Collected" ||
+        existing.qrUsed === true ||
+        Boolean(existing.qrToken);
+      if (terminal) {
+        throw new Error(
+          "This checkout session was already completed. Refresh the page and place a new order.",
+        );
       }
       return existing;
     }
@@ -1204,9 +1249,6 @@ export async function placeOrderUnlocked(
       lineStatus: "queued" as const,
     }));
     const subtotal = cartSubtotal(lines);
-    if (subtotal < settings.minimumOrder) {
-      throw new Error(`Minimum order is Rs ${settings.minimumOrder.toLocaleString("en-IN")}.`);
-    }
     let step = loyalty.steps.find((x) => x.id === input.redeemStepId) ?? null;
     if (step && (customer?.points ?? 0) < step.points) step = null;
     coupon = input.couponCode
@@ -1274,24 +1316,30 @@ function issuePickupQr(order: Order): Order {
   return { ...order, qrToken: uid() + uid() };
 }
 
+/**
+ * Reflect line collection onto order status only.
+ * Kitchen stages (Accepted / Preparing / Ready) advance solely via setOrderStatus —
+ * never auto-walked from setLineReady.
+ */
 function syncOrderStatus(order: Order): Order {
   const lines = order.lines;
+  const now = Date.now();
   if (!lines.length) return issuePickupQr(order);
   if (lines.every((l) => l.lineStatus === "collected")) {
-    return {
-      ...order,
-      status: "Collected",
-      ...(order.payment === "online" ? { qrUsed: true } : {}),
-    };
+    let next = order;
+    if (next.status !== "Collected") {
+      next = {
+        ...next,
+        status: "Collected",
+        history: [...next.history, { status: "Collected", at: now }],
+        ...(next.payment === "online" ? { qrUsed: true } : {}),
+      };
+    } else if (next.payment === "online") {
+      next = { ...next, qrUsed: true };
+    }
+    return next;
   }
-  const open = lines.filter((l) => l.lineStatus !== "collected");
-  if (open.length && open.every((l) => l.lineStatus === "ready")) {
-    return issuePickupQr({ ...order, status: "Ready", qrUsed: false });
-  }
-  if (lines.some((l) => l.lineStatus === "preparing" || l.lineStatus === "ready")) {
-    if (order.status === "Placed" || order.status === "Accepted") return { ...order, status: "Preparing" };
-  }
-  return order;
+  return issuePickupQr(order);
 }
 
 export async function setOrderStatus(auth: AuthSession | null, id: string, status: OrderStatus, reason?: string) {
@@ -1304,6 +1352,19 @@ export async function setOrderStatus(auth: AuthSession | null, id: string, statu
       throw new Error("This online order is not paid yet.");
     }
     if (status === "Collected") {
+      if (current.payment === "online" && !current.paid) {
+        throw new Error("This online order is not paid yet.");
+      }
+      if (current.status === "Collected" || current.qrUsed) {
+        throw new Error("This order was already collected.");
+      }
+      if (current.status !== "Ready") {
+        throw new Error(
+          current.payment === "online"
+            ? "Online orders can only be handed over when Ready."
+            : `Can't move an order from ${current.status} to Collected.`,
+        );
+      }
       const next = collectReadyLines(current);
       await finishIfCollected(next, auth);
       return next;
@@ -1346,20 +1407,26 @@ export async function setLineReady(auth: AuthSession | null, orderId: string, li
     if (!current) throw new Error("Order not found.");
     guardOutlet(auth, current.outletId);
     if (current.payment === "online" && !current.paid) throw new Error("This online order is not paid yet.");
+    if (current.status === "Collected" || current.status === "Rejected") {
+      throw new Error(`Can't update lines on a ${current.status.toLowerCase()} order.`);
+    }
+    // Individual item prep is allowed after Accept; stages themselves require setOrderStatus.
+    if (current.status === "Placed") {
+      throw new Error("Accept the order before marking items ready.");
+    }
+    // Remaining legal statuses: Accepted | Preparing | Ready.
+    const line = current.lines.find((l) => l.lineId === lineId);
+    if (!line) throw new Error("Line not found.");
+    if (line.lineStatus === "collected") {
+      throw new Error("That item was already handed over.");
+    }
+    if (line.lineStatus === "ready") return current;
     const now = Date.now();
     const lines = current.lines.map((l) =>
-      l.lineId === lineId && l.lineStatus !== "collected"
-        ? { ...l, lineStatus: "ready" as const, readyAt: now }
-        : l,
+      l.lineId === lineId ? { ...l, lineStatus: "ready" as const, readyAt: now } : l,
     );
-    let next: Order = {
-      ...current,
-      lines,
-      history: current.status === "Placed" || current.status === "Accepted"
-        ? [...current.history, { status: "Preparing", at: now }]
-        : current.history,
-    };
-    next = syncOrderStatus(next);
+    // Do not auto-advance Accepted/Preparing/Ready — kitchen must use stage actions.
+    const next = syncOrderStatus({ ...current, lines });
     await saveOrder(next);
     await stamp(auth?.staffName ?? "Staff", "order.line", `#${next.number} line ready`);
     return next;
@@ -1371,11 +1438,8 @@ function collectReadyLines(order: Order): Order {
   const lines = order.lines.map((l) =>
     l.lineStatus === "ready" ? { ...l, lineStatus: "collected" as const, collectedAt: now } : l,
   );
-  return syncOrderStatus({
-    ...order,
-    lines,
-    history: [...order.history, { status: lines.every((l) => l.lineStatus === "collected") ? "Collected" : order.status, at: now }],
-  });
+  // Status / qrUsed updates (including Collected history) come from syncOrderStatus only.
+  return syncOrderStatus({ ...order, lines });
 }
 
 async function finishIfCollected(order: Order, auth: AuthSession | null) {
@@ -1405,6 +1469,7 @@ async function finishIfCollected(order: Order, auth: AuthSession | null) {
           order.phone,
         ],
       );
+      enqueueContactSyncSafe(order.phone);
     }
   }
   await saveOrder(order);
@@ -1453,6 +1518,20 @@ export async function confirmPickup(auth: AuthSession | null, orderId: string) {
     const current = await getOrderById(orderId);
     if (!current) throw new Error("Order not found.");
     guardOutlet(auth, current.outletId);
+    if (current.payment === "online" && !current.paid) {
+      throw new Error("This online order is not paid yet.");
+    }
+    if (current.status === "Collected" || current.qrUsed) {
+      throw new Error("This order was already collected.");
+    }
+    if (current.payment === "online" && current.status !== "Ready") {
+      throw new Error("Online orders can only be handed over when Ready.");
+    }
+    const hasReady = current.lines.some((l) => l.lineStatus === "ready")
+      || (current.lines.length === 0 && current.status === "Ready");
+    if (!hasReady) {
+      throw new Error("Nothing is ready for pickup yet.");
+    }
     const next = collectReadyLines(current);
     await finishIfCollected(next, auth);
     return next;
@@ -1495,9 +1574,6 @@ export async function validateCheckout(
   }
   const lines = repriceLines(input.cart, menu, outlet.id);
   const subtotal = cartSubtotal(lines);
-  if (subtotal < settings.minimumOrder) {
-    throw new Error(`Minimum order is Rs ${settings.minimumOrder.toLocaleString("en-IN")}.`);
-  }
   let step = loyalty.steps.find((x) => x.id === input.redeemStepId) ?? null;
   if (step && (customer?.points ?? 0) < step.points) step = null;
   const coupon = input.couponCode
@@ -1754,6 +1830,7 @@ export async function adjustPoints(auth: AuthSession | null, phone: string, delt
     phone,
   ]);
   await stamp(auth?.staffName ?? "Owner", "customer.points", `${phone} ${delta}: ${reason.trim()}`);
+  enqueueContactSyncSafe(phone);
 }
 
 export async function saveMessage(input: {
@@ -1807,6 +1884,7 @@ export async function updateProfile(auth: AuthSession | null, input: { name: str
     if (taken.rows.length) throw new Error("That email is already registered.");
   }
   await exec("UPDATE customers SET name = ?, email = ? WHERE phone = ?", [name, email || null, auth.phone]);
+  enqueueContactSyncSafe(auth.phone);
   return { name, email };
 }
 

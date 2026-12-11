@@ -27,6 +27,7 @@ COPY --from=builder /app/scripts/redact-env-lines.mjs ./scripts/redact-env-lines
 COPY --from=builder /app/scripts/migrate-embedded-images.mjs ./scripts/migrate-embedded-images.mjs
 COPY --from=builder /app/scripts/measure-snapshot-sizes.mjs ./scripts/measure-snapshot-sizes.mjs
 COPY --from=builder /app/scripts/measure-raw-payload.mjs ./scripts/measure-raw-payload.mjs
+COPY --from=builder /app/scripts/interakt-contact-sync-five.mjs ./scripts/interakt-contact-sync-five.mjs
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/package-lock.json ./package-lock.json
 

@@ -13,8 +13,12 @@ node_modules
 /staging/.env
 /staging/reports
 /staging/load-runs
+/ops-alerts
+/test-results
+/playwright-report
 /tmp
 .tmp-*
+.tmp/
 .env
 .env.local
 dist

@@ -102,6 +102,57 @@ CREATE TABLE IF NOT EXISTS whatsapp_webhook_events (
   payload TEXT NOT NULL,
   received_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS interakt_contact_sync (
+  phone TEXT PRIMARY KEY,
+  payload_hash TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  last_synced_hash TEXT,
+  last_synced_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS wa_marketing_suppression (
+  phone TEXT PRIMARY KEY,
+  reason TEXT NOT NULL,
+  source TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS wa_marketing_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS wa_campaigns (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL,
+  audience TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  recipient_count INTEGER NOT NULL DEFAULT 0,
+  estimated_cost_inr REAL NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  dispatched_at INTEGER,
+  dispatched_by TEXT
+);
+CREATE TABLE IF NOT EXISTS wa_campaign_recipients (
+  campaign_id TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  status TEXT NOT NULL,
+  idempotency_key TEXT,
+  last_error TEXT,
+  provider_message_id TEXT,
+  failure_code TEXT,
+  failure_detail TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (campaign_id, phone)
+);
 CREATE TABLE IF NOT EXISTS payments (
   id TEXT PRIMARY KEY,
   order_id TEXT NOT NULL,
@@ -163,6 +214,66 @@ const ADDITIVE_MIGRATIONS = [
   "CREATE INDEX IF NOT EXISTS attendance_worker_open ON attendance(worker_id, clock_out)",
   "CREATE INDEX IF NOT EXISTS workers_outlet ON workers(outlet_id)",
   "CREATE INDEX IF NOT EXISTS audit_at ON audit(at DESC)",
+  `CREATE TABLE IF NOT EXISTS interakt_contact_sync (
+    phone TEXT PRIMARY KEY,
+    payload_hash TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    status TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    last_synced_hash TEXT,
+    last_synced_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  "CREATE INDEX IF NOT EXISTS interakt_contact_sync_status_updated ON interakt_contact_sync(status, updated_at)",
+  `CREATE TABLE IF NOT EXISTS wa_marketing_suppression (
+    phone TEXT PRIMARY KEY,
+    reason TEXT NOT NULL,
+    source TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  "ALTER TABLE wa_marketing_suppression ADD COLUMN interakt_sync_status TEXT",
+  "ALTER TABLE wa_marketing_suppression ADD COLUMN interakt_sync_error TEXT",
+  "ALTER TABLE wa_marketing_suppression ADD COLUMN interakt_sync_at INTEGER",
+  `CREATE TABLE IF NOT EXISTS wa_marketing_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS wa_campaigns (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL,
+    audience TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    recipient_count INTEGER NOT NULL DEFAULT 0,
+    estimated_cost_inr REAL NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    dispatched_at INTEGER,
+    dispatched_by TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS wa_campaign_recipients (
+    campaign_id TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    status TEXT NOT NULL,
+    idempotency_key TEXT,
+    last_error TEXT,
+    provider_message_id TEXT,
+    failure_code TEXT,
+    failure_detail TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (campaign_id, phone)
+  )`,
+  "CREATE INDEX IF NOT EXISTS wa_campaigns_created ON wa_campaigns(created_at DESC)",
+  "CREATE INDEX IF NOT EXISTS wa_campaign_recipients_campaign ON wa_campaign_recipients(campaign_id)",
+  "ALTER TABLE wa_campaign_recipients ADD COLUMN provider_message_id TEXT",
+  "ALTER TABLE wa_campaign_recipients ADD COLUMN failure_code TEXT",
+  "ALTER TABLE wa_campaign_recipients ADD COLUMN failure_detail TEXT",
 ];
 
 export async function getClient() {

@@ -5,6 +5,8 @@ export interface ScanOrder {
   number: number;
   outletId: string;
   status: OrderStatus;
+  payment?: "online" | "counter" | undefined;
+  paid?: boolean | undefined;
   qrToken?: string | undefined;
   qrUsed?: boolean | undefined;
   lines?: { lineStatus?: LineStatus | undefined }[] | undefined;
@@ -57,8 +59,22 @@ export function evaluateScan(orders: ScanOrder[], raw: string, outletId: string)
   if (!order) return { ok: false, reason: "No order found" };
   if (order.outletId !== outletId) return { ok: false, reason: "Wrong outlet", order };
   if (order.status === "Rejected") return { ok: false, reason: "Order was rejected", order };
-  if (fullyCollected(order) || order.status === "Collected")
+  if (order.payment === "online" && order.paid !== true) {
+    return { ok: false, reason: "This online order is not paid yet", order };
+  }
+  if (order.qrUsed || fullyCollected(order) || order.status === "Collected") {
     return { ok: false, reason: "Everything on this order is already handed over", order };
+  }
+  // Online prepaid: QR and order-number entry both require Ready (no Preparing bypass).
+  if (order.payment === "online" && order.status !== "Ready") {
+    return {
+      ok: false,
+      reason: tokenChecked
+        ? "Collection QR is only valid when the order is Ready"
+        : "Online orders can only be handed over when Ready",
+      order,
+    };
+  }
   if (!readyUncollected(order))
     return { ok: false, reason: "Nothing is ready for pickup yet", order };
   return { ok: true, order };

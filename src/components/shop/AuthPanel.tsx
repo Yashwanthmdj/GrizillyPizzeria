@@ -18,6 +18,7 @@ export function AuthPanel({
 }) {
   const [name, setName] = useState(defaultName);
   const [phone, setPhone] = useState(defaultPhone.replace(/\D/g, "").slice(0, 10));
+  const [waMarketingConsent, setWaMarketingConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -32,7 +33,11 @@ export function AuthPanel({
         setBusy(true);
         setError("");
         try {
-          const user = await identifyCustomer({ name: name.trim(), phone });
+          const user = await identifyCustomer({
+            name: name.trim(),
+            phone,
+            ...(waMarketingConsent ? { waMarketingConsent: true } : {}),
+          });
           toast.success("You're in");
           onDone?.({ name: user.name, phone: user.phone });
         } catch (err) {
@@ -71,6 +76,18 @@ export function AuthPanel({
       <p className="text-xs text-muted-foreground">
         We use your number to find your orders and count visits. No password needed.
       </p>
+      <label className="flex items-start gap-2 text-xs text-muted-foreground">
+        <input
+          type="checkbox"
+          className="mt-0.5"
+          checked={waMarketingConsent}
+          onChange={(e) => setWaMarketingConsent(e.target.checked)}
+        />
+        <span>
+          Optional: send me WhatsApp offers from Grizzly Pizzeria. Unchecked by default. You can change this anytime
+          in your account.
+        </span>
+      </label>
       {error && (
         <p className="text-sm font-semibold text-primary" role="alert">
           {error}

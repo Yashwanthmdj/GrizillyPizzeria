@@ -11,6 +11,7 @@ import {
 } from "./repo";
 import type { AuthSession } from "./session";
 import {
+  assertRealProviderIds,
   awaitReadyPayment,
   captureDecision,
   createProviderOrder,
@@ -25,7 +26,10 @@ import {
   type RazorpayPaymentEntity,
 } from "./razorpay";
 
+/** Only reuse unpaid in-flight Razorpay attempts (network retry / double-click). Never PAID. */
 const REUSE_MS = 2 * 60 * 60 * 1000;
+/** alreadyPaid short-circuit window for the same checkoutKey after a real capture. */
+const ALREADY_PAID_RECENT_MS = 30 * 60 * 1000;
 
 export type CheckoutSession =
   | { alreadyPaid: true; orderId: string; number: number; totalRupees: number }
@@ -144,15 +148,32 @@ async function latestOnlinePayment(orderId: string) {
 }
 
 async function reusablePayment(phone: string, fingerprint: string) {
+  // PENDING only — never reattach a completed PAID payment to a new Pay click.
   const rs = await exec(
     `SELECT p.* FROM payments p
      JOIN orders o ON o.id = p.order_id
-     WHERE p.fingerprint = ? AND o.phone = ? AND p.method = 'PAY_ONLINE' AND p.created_at > ?
+     WHERE p.fingerprint = ? AND o.phone = ? AND p.method = 'PAY_ONLINE'
+       AND p.status = 'PENDING' AND p.created_at > ?
      ORDER BY p.created_at DESC LIMIT 1`,
     [fingerprint, phone, Date.now() - REUSE_MS],
   );
   return rs.rows[0] ? mapPayment(rs.rows[0]) : null;
 }
+
+/**
+ * alreadyPaid is only for recovering the same checkout attempt after a capture
+ * (double-submit / refresh while kitchen has not progressed).
+ * Ready/Collected/QR tickets and multi-hour/day-old paid orders must never hijack Pay.
+ */
+function allowAlreadyPaidShortCircuit(order: Order, payment: PaymentRow) {
+  if (!order.paid || payment.status !== "PAID") return false;
+  if (order.qrToken || order.qrUsed) return false;
+  if (order.status !== "Placed") return false;
+  const age = Date.now() - order.createdAt;
+  return Number.isFinite(age) && age >= 0 && age <= ALREADY_PAID_RECENT_MS;
+}
+
+export const CHECKOUT_SESSION_COMPLETED_RE = /already completed|place a new order/i;
 
 function sessionFrom(order: Order, payment: PaymentRow): CheckoutSession {
   if (order.paid) {
@@ -200,14 +221,31 @@ export async function startOnlineCheckout(auth: AuthSession | null, input: Onlin
   return serialize(async () => {
     const byKey = await paymentByCheckoutKey(input.checkoutKey);
     if (byKey?.fingerprint && byKey.fingerprint !== fingerprint) {
+      if (byKey.status === "PAID") {
+        throw new Error(
+          "This checkout session was already completed. Refresh the page and place a new order.",
+        );
+      }
       throw new Error("Your order changed. Go back one step and try again.");
     }
+    // Prefer exact checkoutKey for in-flight retries; fingerprint only for unpaid PENDING.
     const existing = byKey ?? (await reusablePayment(phone, fingerprint));
     if (existing) {
       const order = await getOrderById(existing.orderId);
       if (!order || order.phone !== phone) throw new Error("That checkout belongs to another customer.");
-      if (order.paid) {
-        return { alreadyPaid: true, orderId: order.id, number: order.number, totalRupees: order.total } satisfies CheckoutSession;
+      if (order.paid || existing.status === "PAID") {
+        if (allowAlreadyPaidShortCircuit(order, existing)) {
+          return {
+            alreadyPaid: true,
+            orderId: order.id,
+            number: order.number,
+            totalRupees: order.total,
+          } satisfies CheckoutSession;
+        }
+        // Stale content-hash keys (or Collected historical orders) must not open tracking.
+        throw new Error(
+          "This checkout session was already completed. Refresh the page and place a new order.",
+        );
       }
       return attachRazorpayOrder(order, existing);
     }
@@ -324,6 +362,10 @@ export async function settleCapturedPayment(input: {
   razorpayOrderId: string;
   payment: RazorpayPaymentEntity;
 }) {
+  assertRealProviderIds({
+    razorpayOrderId: input.razorpayOrderId,
+    razorpayPaymentId: input.payment.id,
+  });
   const row = await paymentByRazorpayOrder(input.razorpayOrderId);
   if (!row) throw new Error("No matching order for this payment.");
   const decision = captureDecision({

@@ -61,6 +61,34 @@ describe("optimistic kitchen mutations", () => {
     expect(preferOrder(paid, unpaid).paid).toBe(true);
   });
 
+  it("keeps Collected / qrUsed over a stale Ready+QR snapshot even with a newer timestamp", () => {
+    const collected = order({
+      payment: "online",
+      paid: true,
+      status: "Collected",
+      qrToken: "tok",
+      qrUsed: true,
+      history: [
+        { status: "Ready", at: 100 },
+        { status: "Collected", at: 200 },
+      ],
+    });
+    const staleReady = order({
+      payment: "online",
+      paid: true,
+      status: "Ready",
+      qrToken: "tok",
+      qrUsed: false,
+      history: [
+        { status: "Ready", at: 100 },
+        { status: "Ready", at: 999 },
+      ],
+    });
+    expect(preferOrder(collected, staleReady).status).toBe("Collected");
+    expect(preferOrder(staleReady, collected).qrUsed).toBe(true);
+    expect(preferOrder(staleReady, collected).status).toBe("Collected");
+  });
+
   it("rolls preference to server-confirmed over pending", () => {
     const pending = optimisticOrderStatus(order(), "Accepted");
     const server = { ...pending, pendingSync: undefined, history: [...pending.history, { status: "Accepted" as const, at: Date.now() }] };
@@ -72,12 +100,13 @@ describe("optimistic kitchen mutations", () => {
     expect(() => optimisticOrderStatus(order({ status: "Ready" }), "Accepted")).toThrow(/Can't move/);
   });
 
-  it("marks a line ready and may promote order status", () => {
+  it("marks a line ready without auto-advancing kitchen stages", () => {
     const accepted = order({ status: "Accepted" });
     const next = optimisticLineReady(accepted, "ln1");
     expect(next.lines[0]?.lineStatus).toBe("ready");
-    expect(next.status).toBe("Ready");
+    expect(next.status).toBe("Accepted");
     expect(next.pendingSync).toBe(true);
+    expect(() => optimisticLineReady(order({ status: "Placed" }), "ln1")).toThrow(/Accept/);
   });
 
   it("toggles menu availability locally", () => {

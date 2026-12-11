@@ -23,6 +23,7 @@ function arg(name: string, fallback: string) {
 const users = Math.max(1, Number(arg("--users", "50")) || 50);
 const seconds = Math.max(30, Number(arg("--seconds", "600")) || 600);
 const burst = process.argv.includes("--burst");
+const networkChaos = process.argv.includes("--network-chaos");
 const burstWindowMs = Math.max(1000, Number(arg("--burst-window-ms", "8000")) || 8000);
 const label = arg("--label", `tier-${users}`);
 const outDir = path.resolve(arg("--out", path.join(process.cwd(), "staging", "reports")));
@@ -35,6 +36,29 @@ mkdirSync(dataDir, { recursive: true });
 process.env["GRIZZLY_DATA_DIR"] = dataDir;
 process.env["INTERAKT_ENABLED"] = "false";
 process.env["RAZORPAY_MODE"] = "test";
+process.env["GRIZZLY_MOCK_RAZORPAY"] = "1";
+process.env["GRIZZLY_ALLOW_MOCK_RAZORPAY"] = "1";
+if (!process.env["NODE_ENV"] || process.env["NODE_ENV"] === "production") {
+  process.env["NODE_ENV"] = "test";
+}
+
+/** Simulate unstable mobile networks: delay, drop, short disconnect gaps. */
+async function unstableNetworkTick() {
+  if (!networkChaos) return;
+  const roll = Math.random();
+  if (roll < 0.08) {
+    // Packet loss / aborted attempt
+    await new Promise((r) => setTimeout(r, 50 + Math.random() * 150));
+    throw new Error("simulated_mobile_disconnect");
+  }
+  if (roll < 0.35) {
+    // Slow-3G / jitter
+    await new Promise((r) => setTimeout(r, 200 + Math.random() * 900));
+  } else if (roll < 0.55) {
+    // 4G latency
+    await new Promise((r) => setTimeout(r, 60 + Math.random() * 180));
+  }
+}
 
 const { resetDbClientForTests, exec } = await import("../src/data/db");
 resetDbClientForTests();
@@ -104,6 +128,7 @@ const metrics = {
   browse: [] as Lat,
 };
 let errors = 0;
+let networkDisconnects = 0;
 const errorSamples: string[] = [];
 let placed = 0;
 let accepted = 0;
@@ -219,6 +244,7 @@ async function customerCycle(workerId: number, endAt: number) {
     const phone = phoneFor((workerId * 97 + localN) % poolSize);
     const name = `Load ${workerId}`;
     try {
+      await unstableNetworkTick();
       const roll = Math.random();
       // Realistic mix: mostly browse, occasional checkout, rare sold-out toggles from kitchen workers.
       if (roll < 0.72) {
@@ -232,7 +258,16 @@ async function customerCycle(workerId: number, endAt: number) {
         const user = await repo.identifyCustomer({ name, phone });
         metrics.identify.push(performance.now() - tId);
         const auth = customerAuth(user.phone, user.name);
-        const order = await placeTracked(auth, user.name);
+        // Disconnect mid-checkout simulation: retry once like a reconnecting mobile client.
+        let order;
+        try {
+          await unstableNetworkTick();
+          order = await placeTracked(auth, user.name);
+        } catch (error) {
+          if (!/simulated_mobile_disconnect/i.test(String((error as Error).message || error))) throw error;
+          await new Promise((r) => setTimeout(r, 100 + Math.random() * 400));
+          order = await placeTracked(auth, user.name);
+        }
         await acceptTracked(order.id);
         if (Math.random() < 0.35) {
           const waitPrep = waitForSync(order.id, "Preparing", 4000);
@@ -258,8 +293,13 @@ async function customerCycle(workerId: number, endAt: number) {
         }
       }
     } catch (error) {
-      errors += 1;
-      if (errorSamples.length < 12) errorSamples.push(String((error as Error).message || error));
+      const msg = String((error as Error).message || error);
+      if (/simulated_mobile_disconnect/i.test(msg)) {
+        networkDisconnects += 1;
+      } else {
+        errors += 1;
+        if (errorSamples.length < 12) errorSamples.push(msg);
+      }
     }
     if (!burst) await new Promise((r) => setTimeout(r, 80 + Math.random() * 220));
   }
@@ -317,7 +357,18 @@ const memTimer = setInterval(() => {
 
 console.log(
   JSON.stringify(
-    { starting: true, label, users, seconds, burst, dataDir, menuItem: item.id, pid: process.pid, poolSize },
+    {
+      starting: true,
+      label,
+      users,
+      seconds,
+      burst,
+      networkChaos,
+      dataDir,
+      menuItem: item.id,
+      pid: process.pid,
+      poolSize,
+    },
     null,
     2,
   ),
@@ -362,7 +413,8 @@ const report = {
     syncListeners: syncListenerCount(),
     node: process.version,
     pid: process.pid,
-    note: "In-process repo+sync-bus load on isolated SQLite; HTTP/SSE covered by staging-http-load + browser runs.",
+    networkChaos,
+    note: "In-process repo+sync-bus load on isolated SQLite; optional --network-chaos simulates mobile delay/disconnect/reconnect. HTTP/SSE covered by staging-http-load + browser-network.",
   },
   counts: {
     placed,
@@ -373,6 +425,7 @@ const report = {
     soldOutToggles,
     browseCycles,
     errors,
+    networkDisconnects,
     errorRate: Number(errRate.toFixed(4)),
     rps: Number((ops / Math.max(durationSec, 0.001)).toFixed(2)),
   },

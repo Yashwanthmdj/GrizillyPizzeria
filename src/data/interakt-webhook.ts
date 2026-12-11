@@ -1,4 +1,5 @@
 import { interaktConfig, verifyInteraktWebhookSignature } from "./interakt";
+import { extractWebhookFailure, sanitizeProviderError } from "./wa-campaign-reporting";
 import { recordWebhookEvent } from "./whatsapp-outbox";
 
 function providerMessageId(data: Record<string, unknown>): string | null {
@@ -13,7 +14,8 @@ function providerMessageId(data: Record<string, unknown>): string | null {
 
 /**
  * Handle Interakt delivery-status webhooks.
- * Verifies Interakt-Signature (HMAC-SHA256) when INTERAKT_WEBHOOK_SECRET is set.
+ * Always requires INTERAKT_WEBHOOK_SECRET and a valid Interakt-Signature (HMAC-SHA256).
+ * Unsigned requests are never accepted.
  */
 export async function handleInteraktWebhook(request: Request): Promise<Response> {
   if (request.method !== "POST") {
@@ -28,13 +30,12 @@ export async function handleInteraktWebhook(request: Request): Promise<Response>
   const cfg = interaktConfig();
   const signature = request.headers.get("Interakt-Signature") ?? request.headers.get("interakt-signature");
 
-  if (cfg.webhookSecret) {
-    if (!verifyInteraktWebhookSignature(cfg.webhookSecret, rawBody, signature)) {
-      return new Response("Invalid signature", { status: 401 });
-    }
-  } else if (process.env["NODE_ENV"] === "production") {
+  if (!cfg.webhookSecret) {
     console.error("[interakt-webhook] INTERAKT_WEBHOOK_SECRET is not configured");
     return new Response("Webhook not configured", { status: 503 });
+  }
+  if (!verifyInteraktWebhookSignature(cfg.webhookSecret, rawBody, signature)) {
+    return new Response("Invalid signature", { status: 401 });
   }
 
   let parsed: { type?: unknown; data?: unknown; id?: unknown };
@@ -58,12 +59,19 @@ export async function handleInteraktWebhook(request: Request): Promise<Response>
     parsed.data && typeof parsed.data === "object" ? (parsed.data as Record<string, unknown>) : {};
   const msgId = providerMessageId(data) ?? (typeof parsed.id === "string" ? parsed.id : null);
   const eventKey = `${eventType}:${msgId ?? "none"}:${createStableHash(rawBody)}`;
+  const failure = extractWebhookFailure(data);
+  // Persist only type + sanitized failure fields — never the full raw webhook body.
+  const storedPayload: Record<string, string> = { type: eventType };
+  if (failure.code) storedPayload["errorCode"] = failure.code;
+  if (failure.detail) storedPayload["errorMessage"] = failure.detail;
 
   const result = await recordWebhookEvent({
     eventKey,
     eventType,
     providerMessageId: msgId,
-    payload: { type: eventType },
+    payload: storedPayload,
+    failureCode: failure.code,
+    failureDetail: failure.detail ?? sanitizeProviderError(eventType === "message_api_failed" ? "message_api_failed" : null),
   });
 
   return Response.json({ ok: true, duplicate: result.duplicate });

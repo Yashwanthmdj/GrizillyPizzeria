@@ -10,13 +10,34 @@ const src = process.env["TMP_PROD_DB"]?.trim();
 
 describe.runIf(!!src)("schema migrate against production DB copy", () => {
   let dataDir = "";
+  /** Counts from the isolated copy before app boot (must survive additive migration). */
+  let baseline: Record<string, number> = {};
 
-  beforeAll(() => {
+  beforeAll(async () => {
     if (!src || !existsSync(src)) throw new Error(`TMP_PROD_DB missing: ${src}`);
     dataDir = path.join(process.cwd(), ".tmp-prod-schema", `run-${Date.now()}`);
     mkdirSync(dataDir, { recursive: true });
     copyFileSync(src, path.join(dataDir, "grizzly.db"));
     process.env["GRIZZLY_DATA_DIR"] = dataDir;
+
+    // Read baseline via a short-lived client before migration boot assertions.
+    const { createClient } = await import("@libsql/client");
+    const probe = createClient({ url: `file:${path.join(dataDir, "grizzly.db")}` });
+    const count = async (table: string) => {
+      const rs = await probe.execute(`SELECT COUNT(*) AS c FROM ${table}`);
+      const row = rs.rows[0] as Record<string, unknown>;
+      return Number(row["c"] ?? row["COUNT(*)"] ?? 0);
+    };
+    baseline = {
+      orders: await count("orders"),
+      customers: await count("customers"),
+      payments: await count("payments"),
+      staff: await count("staff"),
+      menu_items: await count("menu_items"),
+    };
+    probe.close();
+    expect(baseline["orders"]).toBeGreaterThan(0);
+    expect(baseline["customers"]).toBeGreaterThan(0);
   });
 
   afterAll(async () => {
@@ -69,10 +90,10 @@ describe.runIf(!!src)("schema migrate against production DB copy", () => {
       const row = rs.rows[0] as Record<string, unknown>;
       return Number(row["c"] ?? row["COUNT(*)"] ?? 0);
     };
-    expect(await q("orders")).toBe(89);
-    expect(await q("customers")).toBe(58);
-    expect(await q("payments")).toBe(86);
-    expect(await q("staff")).toBe(3);
-    expect(await q("menu_items")).toBe(26);
+    expect(await q("orders")).toBe(baseline["orders"]);
+    expect(await q("customers")).toBe(baseline["customers"]);
+    expect(await q("payments")).toBe(baseline["payments"]);
+    expect(await q("staff")).toBe(baseline["staff"]);
+    expect(await q("menu_items")).toBe(baseline["menu_items"]);
   });
 });

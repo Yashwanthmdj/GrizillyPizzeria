@@ -34,6 +34,7 @@ import { Route as AdminMenuRouteImport } from './routes/admin.menu'
 import { Route as AdminOrdersRouteImport } from './routes/admin.orders'
 import { Route as AdminOutletsRouteImport } from './routes/admin.outlets'
 import { Route as AdminSettingsRouteImport } from './routes/admin.settings'
+import { Route as AdminWhatsappRouteImport } from './routes/admin.whatsapp'
 import { Route as AdminLoginRouteImport } from './routes/admin_.login'
 import { Route as KitchenIndexRouteImport } from './routes/kitchen.index'
 import { Route as KitchenMenuRouteImport } from './routes/kitchen.menu'
@@ -173,6 +174,11 @@ const AdminSettingsRoute = AdminSettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => AdminRoute,
 } as any)
+const AdminWhatsappRoute = AdminWhatsappRouteImport.update({
+  id: '/whatsapp',
+  path: '/whatsapp',
+  getParentRoute: () => AdminRoute,
+} as any)
 const AdminLoginRoute = AdminLoginRouteImport.update({
   id: '/admin_/login',
   path: '/admin/login',
@@ -267,6 +273,7 @@ export interface FileRoutesByFullPath {
   '/admin/orders': typeof AdminOrdersRoute
   '/admin/outlets': typeof AdminOutletsRoute
   '/admin/settings': typeof AdminSettingsRoute
+  '/admin/whatsapp': typeof AdminWhatsappRoute
   '/admin/login': typeof AdminLoginRoute
   '/kitchen/menu': typeof KitchenMenuRoute
   '/kitchen/scan': typeof KitchenScanRoute
@@ -305,6 +312,7 @@ export interface FileRoutesByTo {
   '/admin/orders': typeof AdminOrdersRoute
   '/admin/outlets': typeof AdminOutletsRoute
   '/admin/settings': typeof AdminSettingsRoute
+  '/admin/whatsapp': typeof AdminWhatsappRoute
   '/admin/login': typeof AdminLoginRoute
   '/kitchen/menu': typeof KitchenMenuRoute
   '/kitchen/scan': typeof KitchenScanRoute
@@ -346,6 +354,7 @@ export interface FileRoutesById {
   '/admin/orders': typeof AdminOrdersRoute
   '/admin/outlets': typeof AdminOutletsRoute
   '/admin/settings': typeof AdminSettingsRoute
+  '/admin/whatsapp': typeof AdminWhatsappRoute
   '/admin_/login': typeof AdminLoginRoute
   '/kitchen/menu': typeof KitchenMenuRoute
   '/kitchen/scan': typeof KitchenScanRoute
@@ -388,6 +397,7 @@ export interface FileRouteTypes {
     | '/admin/orders'
     | '/admin/outlets'
     | '/admin/settings'
+    | '/admin/whatsapp'
     | '/admin/login'
     | '/kitchen/menu'
     | '/kitchen/scan'
@@ -426,6 +436,7 @@ export interface FileRouteTypes {
     | '/admin/orders'
     | '/admin/outlets'
     | '/admin/settings'
+    | '/admin/whatsapp'
     | '/admin/login'
     | '/kitchen/menu'
     | '/kitchen/scan'
@@ -466,6 +477,7 @@ export interface FileRouteTypes {
     | '/admin/orders'
     | '/admin/outlets'
     | '/admin/settings'
+    | '/admin/whatsapp'
     | '/admin_/login'
     | '/kitchen/menu'
     | '/kitchen/scan'
@@ -686,6 +698,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminSettingsRouteImport
       parentRoute: typeof AdminRoute
     }
+    '/admin/whatsapp': {
+      id: '/admin/whatsapp'
+      path: '/whatsapp'
+      fullPath: '/admin/whatsapp'
+      preLoaderRoute: typeof AdminWhatsappRouteImport
+      parentRoute: typeof AdminRoute
+    }
     '/admin_/login': {
       id: '/admin_/login'
       path: '/admin/login'
@@ -789,6 +808,7 @@ interface AdminRouteChildren {
   AdminOrdersRoute: typeof AdminOrdersRoute
   AdminOutletsRoute: typeof AdminOutletsRoute
   AdminSettingsRoute: typeof AdminSettingsRoute
+  AdminWhatsappRoute: typeof AdminWhatsappRoute
   AdminIndexRoute: typeof AdminIndexRoute
 }
 
@@ -801,6 +821,7 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminOrdersRoute: AdminOrdersRoute,
   AdminOutletsRoute: AdminOutletsRoute,
   AdminSettingsRoute: AdminSettingsRoute,
+  AdminWhatsappRoute: AdminWhatsappRoute,
   AdminIndexRoute: AdminIndexRoute,
 }
 

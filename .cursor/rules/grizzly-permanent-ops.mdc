@@ -1,0 +1,193 @@
+---
+description: Permanent Grizzly Pizzeria change-control, payment, order, product, reliability, and deployment rules
+alwaysApply: true
+---
+
+# Grizzly Pizzeria — Strict Permanent Development Rules
+
+These are permanent project rules for every session across the operational lifetime of the website. Prefer server-side enforcement over UI-only guards. Do not treat them as temporary.
+
+## 1. Strict Change Control
+
+- Modify **only** what the owner explicitly requests.
+- Never change existing functionality, design, business logic, prices, configs, or product info without approval.
+- No unrelated “improvements” or drive-by refactors.
+- Keep previously approved production fixes intact across deployments.
+- Never overwrite production fixes with outdated local code.
+- Never auto-deploy; obtain **explicit deployment approval** first.
+- Previously approved functionality must never be silently altered, removed, or regressed.
+- Any intentional change to approved business logic requires **explicit owner approval**.
+
+## 2. Permanent Product Appearance
+
+- **Ranch Dip** = creamy white (never tomato red / swapped image).
+- **Marinara Dip** = tomato red (never creamy ranch / swapped image).
+- Keep appearance consistent across menu, add-ons, cart, and other product surfaces.
+- Do not change product names, prices, images, descriptions, offers, designs, or availability without explicit approval.
+- Unrelated features must remain unaffected by every targeted change.
+
+## 3. Non-Negotiable Payment Rules
+
+- Adding to cart must **never** confirm an order.
+- Pay Online must start or safely resume the **correct** Razorpay checkout for the current attempt.
+- Online orders require **successful server-side payment verification** before confirmation.
+- Never show successful payment before server-side verification.
+- Failed / cancelled / pending / abandoned payments must **never** create a collection QR.
+- A previous successful payment must **never** be reused for a new purchase.
+- Every separate purchase needs a **unique checkout attempt key**.
+- Keep duplicate payment and order protection enabled.
+- Handle double-clicks, refreshes, interrupted payments, and duplicate callbacks safely.
+- Recover genuinely successful payments when customers lose connectivity or close the browser.
+- Never require customers to pay twice because of a network or synchronization failure.
+- Every verified payment must associate with the correct customer and order.
+- Uncertain payment outcomes must be verified before another payment is requested.
+- Never display false success merely because a request timed out.
+
+## 4. Single Authoritative Customer Flow (online prepaid)
+
+Every online customer must follow the same **server-enforced** procedure:
+
+`Browse → Cart → Checkout → Razorpay → Verified payment → Placed → Accepted → Preparing → Ready → Collection QR → Handover → Collected`
+
+- Frontend state, browser cache, previous orders, delayed requests, or network conditions must **never** bypass this procedure.
+- The server and persistent database are the authoritative source of payment and order status.
+- No unauthorized stage skipping; no auto “Handed Over”.
+- No collection QR before verified payment **and** Ready.
+- No reuse of previously collected QR codes.
+- No historical order returned as the result of a new checkout.
+- Customers may only access their own orders.
+- Manual order-number entry must not bypass collection eligibility rules.
+- Preserve the approved counter-order workflow.
+
+## 5. Returning Customer & Cross-Client Protection
+
+- Returning customers must place new orders freely regardless of history.
+- Identical carts must not retrieve previously completed purchases.
+- Historical orders stay in My Orders only — never as a new checkout outcome.
+- Customers must never need to clear storage, reinstall anything, or log out merely to order again.
+- Protect behaviour for: new/returning customers, identical repeat carts, old caches, existing sessions, historical completed orders, abandoned payment attempts, multi-tab use, Android/iPhone, Chrome/Safari and other supported browsers, and customers returning after days/weeks.
+
+## 6. Old Website Version & Session Compatibility
+
+- Audit and maintain safe cache policies, asset versioning, service workers (if any), local/session storage, and frontend/backend compatibility.
+- Customers on older website versions must not trigger obsolete payment or order behaviour.
+- Use safe version detection and recovery where necessary.
+- Never interrupt an active payment or lose a customer's cart during a website update.
+- Server-side validation must remain effective even when an outdated frontend is used.
+
+## 7. Low-Network & High-Traffic Reliability
+
+- Cart contents must be preserved across slow/unstable connectivity.
+- Repeated requests must not create duplicate orders.
+- Payment status must remain accurate under latency, packet loss, and reconnection.
+- Customers must receive understandable loading and recovery messages.
+- Delayed responses must not overwrite newer order statuses.
+- Order tracking must reconnect automatically.
+- Successfully paid customers must be able to recover their orders.
+- Controlled load testing (100 / 200 / 300 concurrent active users via `npm run test:release-load`) belongs in an isolated production-like environment — never overload live production or initiate real payments during load tests. Critical correctness failures block deploy.
+
+## 8. Permanent Kitchen & Collection Protection
+
+- Require authorized kitchen actions for each mandatory stage (`Placed → Accepted → Preparing → Ready → Collected`).
+- Prevent automatic stage skipping from line-level actions alone.
+- Prevent unpaid online orders from entering active kitchen processing.
+- Collection QR only for verified paid, Ready, unused-eligible orders.
+- Reject repeated handover and QR reuse.
+
+## 8b. Permanent Customer Order Completion & New Purchase Isolation
+
+These are lifetime business invariants for every customer. Future changes must never violate them.
+
+### Collection QR lifecycle
+
+- Collection QR appears only after **server-side payment verification** and **Ready**.
+- After kitchen successfully scans and confirms handover, invalidate the QR **server-side** immediately (`qrUsed` + Collected).
+- Automatically **remove the entire QR section** from the customer screen after collection (do not leave a disabled QR visible; do not require refresh, logout, or storage clear).
+- Previously collected QR tokens must never become valid again.
+- An unsuccessful scan must **not** mark an order Collected.
+
+### Completed order isolation
+
+Once Collected: remove from the active live-order flow; clear active checkout/collection attempt references for that purchase; keep the full order permanently in **My Orders**; historical detail must never show a usable QR; preserve login, payments, and history; never clear an unrelated new cart or another active order.
+
+### Returning customer experience
+
+After minutes/hours/days/weeks/months: open normal browsing; never auto-reopen a Collected order; never show a previous collection QR; never redirect new checkout to historical order details; completed orders are reachable via My Orders navigation only; genuine outstanding active orders remain accessible separately.
+
+### New purchase independence
+
+Every new purchase is independent — even with the same phone, device, browser, login, and identical products/qty: fresh attempt key, correct Razorpay checkout, new verified payment, new order, and a new collection QR only at the proper stages. Never reuse prior successful payments, completed order IDs, or collection tokens.
+
+### Real-time synchronization
+
+Successful collection must update the customer screen via existing sync. Handle slow networks, disconnects, stale responses, multi-tab, and outdated frontends safely. After reconnect, fetch authoritative server status and remove any stale completed-order QR. A stale frontend must never make an invalidated QR usable again (`preferOrder` keeps Collected/`qrUsed` over Ready+QR).
+
+### Mandatory permanent regression
+
+Cover Order A pay→Ready→QR→collect→QR gone→return same browser/login→identical cart→fresh Razorpay→no historical QR→My Orders still shows A→Order B independent lifecycle — including refresh, multi-tab, old cache, slow network, and reconnection. Suite: `src/data/order-completion-isolation.test.ts` (+ related QR/scan/checkout-reuse tests).
+
+## 9. Mandatory Regression Protection
+
+- Maintain a documented registry of every confirmed production incident and its permanent fix (`docs/incident-registry.md`).
+- Every confirmed bug must have an automated regression test wherever technically possible.
+- Include historical order **#587 checkout-reuse** as a permanent regression scenario using **synthetic** test data.
+- Protect approved payment, checkout, kitchen, QR, order tracking, menu, and customer session behaviour.
+- Maintain automated end-to-end browser tests in addition to unit/integration tests (`npm run test:e2e` → Playwright + `e2e/server.ts` synthetic harness; plus `src/data/reliability-flows.test.ts`).
+- Persist checkout attempt identity across refresh/tabs (`src/services/checkout-attempt.ts`); rotate on completed/stale keys; never reuse a completed attempt for a new purchase.
+- Uncertain payment outcomes must call server reconcile/confirm **before** opening Razorpay again.
+- **Failed critical regression tests block production deployment.**
+
+Key suites (non-exhaustive): `order-completion-isolation`, `checkout-paid-reuse`, `checkout-idempotency`, `reliability-flows`, `checkout-attempt`, `collection-qr`, Playwright `e2e/reliability.spec.ts`, kitchen lifecycle, QR/scan, dip appearance, payment/ownership tests under `src/data/` and `src/services/`.
+
+## 10. Production Monitoring & Early Detection
+
+- Prefer lightweight, privacy-safe observability (no secrets, no full PII, no payment credentials in logs).
+- Watch for: checkout failures, payment verification failures, paid-without-order mismatches, duplicate attempts, illegal status transitions, invalid QR issuance, unpaid QR, historical checkout-key reuse, stale tracking, frontend runtime errors, API errors/latency, DB/resource pressure, frontend/backend version skew.
+- Use sanitized correlation identifiers for investigation.
+- Local tooling: `scripts/ops-monitor.mjs` (read-only) + `scripts/ops-notify.mjs` (deduped owner inbox / optional free Telegram or local mail outbox). Docs: `docs/monitoring-owner-notify.md`.
+- Monitoring must **never** auto-modify orders, retry payments, issue refunds, or restart production services.
+- Deduplicate alerts (`alert-state.json` cooldown) so repeated findings do not spam the owner.
+- Do **not** purchase monitoring services or paid subscriptions without approval.
+- Do **not** activate production cron/live notifications without **explicit owner approval**.
+
+## 11. Mandatory Release Protection
+
+Before every deployment:
+
+1. Understand the exact requested change  
+2. Inspect current implementation  
+3. Identify affected files/dependencies  
+4. Make only necessary changes  
+5. Run relevant regression tests (+ Playwright e2e where applicable)  
+6. Run TypeScript checks + production build  
+7. Run isolated load gate for **100 / 200 / 300** concurrent users (`npm run test:release-load` / `docs/release-load-testing.md`) — critical correctness failures block deploy; **never** against live production  
+8. Review final diff for unrelated changes; verify prior incidents remain fixed  
+9. Verify compatibility with production data and existing sessions (see `docs/device-browser-matrix.md`)  
+10. Back up production data + retain rollback image  
+11. **Obtain explicit deployment approval**  
+12. Deploy and verify production  
+13. Report changes, test results, remaining limitations  
+
+No failed critical check may be ignored. Never deploy unapproved changes. Never restore an old DB over live production data / newer customer transactions.
+
+## 12. Production Data & Secrets Protection
+
+- Never delete/reset production customers, orders, or payments.
+- Never change payment credentials, auth, Interakt, or subscription configs without explicit approval.
+- Never trigger real payments or promotional WhatsApp/Interakt messages in automated testing.
+- Never set `GRIZZLY_MOCK_RAZORPAY=1` on production (local/e2e harness only).
+- Mock mode is **fail-closed**: even if the env flag is set, production payment runtime (live mode/key or `NODE_ENV=production` without `GRIZZLY_ALLOW_MOCK_RAZORPAY`) refuses synthetic provider orders; settle rejects `order_mock*` / `pay_e2e_*` ids outside an allowed mock session.
+
+## Quick anti-patterns
+
+```text
+❌ Content-hash checkoutKey reused across days → alreadyPaid → old Collected order
+❌ Fingerprint reuse of PAID payments for a new Pay click
+❌ QR / Ready progression for unpaid online orders
+❌ Frontend-only “paid” / success banners without server verification
+❌ Delayed stale response overwriting a newer authoritative order status
+❌ Swapping or “improving” Ranch/Marinara assets without approval
+❌ Marketing/Interakt edits during an unrelated UI or checkout task
+❌ Deploying without approval, backups, or failing regressions
+❌ Requiring customers to clear storage / log out to place a new order
+```

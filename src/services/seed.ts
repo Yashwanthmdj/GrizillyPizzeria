@@ -338,7 +338,7 @@ export const MENU: MenuItem[] = [
 export const DEFAULT_SETTINGS: ShopSettings = {
   taxPercent: 5,
   packagingFee: 0,
-  minimumOrder: 99,
+  minimumOrder: 0,
   defaultPrepMinutes: 10,
   phone: "7981104597",
   whatsapp: "7981104597",

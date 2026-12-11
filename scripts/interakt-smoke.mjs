@@ -3,12 +3,15 @@
  * Local Interakt smoke checks without Postman.
  * Never prints the API key or OTP.
  *
- * Usage:
+ * Default (safe): offline HMAC + config checks only. Never sends WhatsApp.
+ *
  *   npm run test:interakt
  *
- * Live OTP send (optional): set INTERAKT_ENABLED=true, INTERAKT_API_KEY, INTERAKT_TEST_PHONE
+ * Live send is OPT-IN only (explicit dual flags). Do not use in CI or routine checks:
+ *
+ *   INTERAKT_LIVE_SEND=true INTERAKT_TEST_PHONE=10digits npm run test:interakt
  */
-import { createHmac, randomInt } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -34,17 +37,20 @@ function loadEnvFile() {
 
 loadEnvFile();
 
-const baseUrl = (process.env.INTERAKT_API_BASE_URL || "https://api.interakt.ai").replace(/\/$/, "");
+const countryCode = process.env.INTERAKT_DEFAULT_COUNTRY_CODE || "+91";
+const orderTemplate =
+  process.env.INTERAKT_ORDER_CONFIRMATION_TEMPLATE || "grizzly_order_confirmation";
+const orderLang = process.env.INTERAKT_ORDER_CONFIRMATION_LANG || "en";
+const orderApproved = ["1", "true", "yes"].includes(
+  (process.env.INTERAKT_ORDER_CONFIRMATION_APPROVED || "").toLowerCase(),
+);
+const marketingApproved = ["1", "true", "yes"].includes(
+  (process.env.INTERAKT_MARKETING_APPROVED || "").toLowerCase(),
+);
+const liveSend = ["1", "true", "yes"].includes((process.env.INTERAKT_LIVE_SEND || "").toLowerCase());
+const testPhone = (process.env.INTERAKT_TEST_PHONE || "").replace(/\D/g, "");
 const apiKey = process.env.INTERAKT_API_KEY?.trim() || "";
 const enabled = ["1", "true", "yes"].includes((process.env.INTERAKT_ENABLED || "").toLowerCase());
-const testPhone = (process.env.INTERAKT_TEST_PHONE || "").replace(/\D/g, "");
-const countryCode = process.env.INTERAKT_DEFAULT_COUNTRY_CODE || "+91";
-const otpTemplate = process.env.INTERAKT_OTP_TEMPLATE || "grizzly_login_otp";
-const otpLang = process.env.INTERAKT_OTP_LANG || "en";
-
-function maskPhone(p) {
-  return p.replace(/\d(?=\d{4})/g, "*");
-}
 
 function assert(cond, msg) {
   if (!cond) throw new Error(msg);
@@ -54,8 +60,12 @@ function webhookSig(secret, body) {
   return "sha256=" + createHmac("sha256", secret).update(body).digest("hex");
 }
 
+function maskPhone(p) {
+  return p.replace(/\d(?=\d{4})/g, "*");
+}
+
 async function main() {
-  console.log("Interakt smoke — offline checks");
+  console.log("Interakt smoke — offline checks (no WhatsApp send)");
 
   const sample = '{"foo":1,"bar":2}';
   const sig = webhookSig("examplekey", sample);
@@ -66,39 +76,43 @@ async function main() {
   assert(/^\+?\d+$/.test(countryCode.replace(/\s/g, "")), "country code");
   console.log("ok  country code configured as", countryCode);
 
-  if (!enabled || !apiKey) {
-    console.log("skip live API — set INTERAKT_ENABLED=true and INTERAKT_API_KEY in .env");
+  assert(orderTemplate === "grizzly_order_confirmation", "order confirmation template name");
+  console.log("ok  order confirmation template", orderTemplate, "lang", orderLang);
+
+  console.log(
+    "ok  approval gates",
+    `order=${orderApproved ? "ON" : "OFF"}`,
+    `marketing=${marketingApproved ? "ON" : "OFF"}`,
+  );
+  console.log("ok  API key", apiKey ? `PRESENT (len ${apiKey.length})` : "MISSING");
+  console.log("ok  INTERAKT_ENABLED", enabled);
+
+  if (!liveSend) {
+    console.log("skip live send — default is offline-only");
+    console.log("hint set INTERAKT_LIVE_SEND=true and INTERAKT_TEST_PHONE only for a deliberate test");
     console.log("Done (offline).");
     return;
   }
 
-  console.log("Interakt smoke — live API (no secrets logged)");
-
-  // Invalid credentials check via a throwaway key on a dry-run path is not used;
-  // instead verify Authorization is required by sending a deliberately empty template name
-  // only when a test phone is present.
+  if (!enabled || !apiKey) {
+    console.error("fail live send requested but INTERAKT_ENABLED/API key missing");
+    process.exitCode = 1;
+    return;
+  }
   if (!testPhone || testPhone.length !== 10) {
-    console.log("skip live OTP — set INTERAKT_TEST_PHONE to a 10-digit authorized test mobile");
-    // Still verify auth header acceptance with a no-op-ish call that should 4xx without leaking key.
-    const res = await fetch(`${baseUrl}/v1/public/message/`, {
-      method: "POST",
-      headers: {
-        Authorization: `Basic ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        countryCode,
-        phoneNumber: "0000000000",
-        type: "Template",
-        template: { name: otpTemplate, languageCode: otpLang, bodyValues: ["000000"], buttonValues: { "0": ["000000"] } },
-      }),
-    });
-    console.log("ok  API reachable, status", res.status, "(acceptance != delivery)");
-    console.log("Done.");
+    console.error("fail live send requested but INTERAKT_TEST_PHONE must be a 10-digit mobile");
+    process.exitCode = 1;
     return;
   }
 
+  // Deliberate live path only — kept minimal; prefer order-confirmation controlled test via app.
+  const { randomInt } = await import("node:crypto");
+  const baseUrl = (process.env.INTERAKT_API_BASE_URL || "https://api.interakt.ai").replace(/\/$/, "");
+  const otpTemplate = process.env.INTERAKT_OTP_TEMPLATE || "grizzly_login_otp";
+  const otpLang = process.env.INTERAKT_OTP_LANG || "en";
   const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+
+  console.log("Interakt smoke — LIVE SEND to", maskPhone(testPhone), "(explicit opt-in)");
   const res = await fetch(`${baseUrl}/v1/public/message/`, {
     method: "POST",
     headers: {
@@ -109,7 +123,7 @@ async function main() {
       countryCode,
       phoneNumber: testPhone,
       type: "Template",
-      callbackData: "smoke-otp",
+      callbackData: "smoke-otp-live",
       template: {
         name: otpTemplate,
         languageCode: otpLang,
@@ -119,23 +133,13 @@ async function main() {
     }),
   });
 
-  const text = await res.text();
-  let id = null;
-  try {
-    id = JSON.parse(text)?.id ?? null;
-  } catch {
-    /* ignore */
-  }
-
   if (!res.ok) {
     console.error("fail API status", res.status, "(body redacted)");
     process.exitCode = 1;
     return;
   }
-
-  console.log("ok  OTP template accepted for", maskPhone(testPhone), id ? `(provider id received)` : "");
-  console.log("note API acceptance is not the same as WhatsApp delivery — check the handset / Interakt logs");
-  console.log("Done.");
+  console.log("ok  live OTP template accepted for", maskPhone(testPhone));
+  console.log("Done (live).");
 }
 
 main().catch((err) => {

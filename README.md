@@ -56,11 +56,36 @@ Server-side only. Copy `.env.example` to `.env` and set:
 - `INTERAKT_API_KEY` — Secret Key from Interakt → Settings → Developer Setting
 - `INTERAKT_ENABLED=true`
 - `INTERAKT_DEFAULT_COUNTRY_CODE=+91`
-- Keep `INTERAKT_ORDER_CONFIRMATION_APPROVED` / `INTERAKT_MARKETING_APPROVED` as `false` until Meta marks those templates APPROVED
+- `INTERAKT_ORDER_CONFIRMATION_TEMPLATE=grizzly_order_confirmation`
+- Keep `INTERAKT_ORDER_CONFIRMATION_APPROVED` / `INTERAKT_MARKETING_APPROVED` as `false` until template variables are verified and Meta marks them APPROVED
+- Marketing/campaign dashboard: `/admin/whatsapp`. Templates `grizzly_marketing` (name + offer) and `grizzly_campaign` (name + campaign + offer + expiry): header NONE, static Order Now → https://thegrizzlypizzeria.com (no image/headerValues)
+- Keep `INTERAKT_MARKETING_SEND_ENABLED=false` until the manual STOP/suppression reconciliation workflow is verified. Sends also require a fresh opt-out reconcile in the owner UI (`/admin/whatsapp` → Opt Out Customer + Mark opt-outs reconciled). Stale reconcile pauses campaign dispatch.
+- Owner opt-out revokes local consent, suppresses the number, cancels pending marketing outbox rows, and pushes `whatsapp_opted_in=false` via User Track. Utility order confirmations are not gated by marketing opt-out.
+- Optional marketing consent checkbox on checkout/sign-in is unchecked by default; never auto-subscribe existing customers.
+- `INTERAKT_WEBHOOK_SECRET` — required; unsigned webhook requests are rejected
 
-OTP template in use: `grizzly_login_otp` (Copy Code). Register, password reset, and “Sign in with WhatsApp code” send a 6-digit OTP. Codes are hashed in SQLite (`otp_challenges`); plaintext is never returned to the client.
+OTP template name: `grizzly_login_otp` (Copy Code). OTP login RPCs are paused — customers sign in with name + mobile only.
 
-Order confirmation enqueues to `whatsapp_outbox` after `placeOrder` but does not send until the approval flag is true. Checkout never waits on WhatsApp.
+Order confirmation enqueues to `whatsapp_outbox` once after verified payment (`grantOrderBenefits`) and does not send until `INTERAKT_ORDER_CONFIRMATION_APPROVED=true`. Checkout never waits on WhatsApp. Skipped/failed historical outbox rows are not auto-resent.
+
+### Interakt contact sync (User Track API)
+
+Async contact upserts (`POST /v1/public/track/users/`) sync name, mobile, completed-order stats, loyalty points, and **explicit** marketing consent. Gated by `INTERAKT_CONTACT_SYNC_ENABLED` (default `false`). Never blocks login/checkout/payment/kitchen. Never auto-sets `whatsapp_opted_in` for historical customers.
+
+Dry-run bulk tool (no API calls):
+
+```bash
+npm run contact-sync:dry
+node scripts/interakt-contact-sync-bulk.mjs --limit 25
+```
+
+Controlled execute (requires sync enabled + explicit `--limit`; still sends **no** WhatsApp messages):
+
+```bash
+INTERAKT_CONTACT_SYNC_ENABLED=true node scripts/interakt-contact-sync-bulk.mjs --execute --limit 5
+```
+
+**Opt-out note:** Interakt native STOP/unsubscribe is best observed via inbound `message_received` webhooks (Advanced+) or by polling the Contacts Retrieval API. Growth delivery webhooks alone do not expose STOP. Until inbound webhooks are enabled, website consent remains the source of truth for `whatsapp_opted_in` we push upstream.
 
 Webhook endpoint (register after you have HTTPS): `POST /api/interakt-webhook` with `INTERAKT_WEBHOOK_SECRET` matching Interakt Developer Settings.
 
@@ -68,8 +93,47 @@ Local checks (no Postman):
 
 ```sh
 npm test                 # includes mocked Interakt unit tests
-npm run test:interakt    # offline HMAC + optional live OTP when INTERAKT_TEST_PHONE is set
+npm run test:interakt    # offline only by default — never sends WhatsApp
 ```
+
+Live smoke send (explicit opt-in only, not for CI):
+
+```sh
+INTERAKT_LIVE_SEND=true INTERAKT_TEST_PHONE=10digits npm run test:interakt
+```
+
+### Interakt webhook setup
+
+Registered callback (production): `https://thegrizzlypizzeria.com/api/interakt-webhook`
+
+**Local secret (never paste into chat / git):**
+
+```sh
+npm run secret:interakt-webhook
+```
+
+Paste the same secret already saved in Interakt Developer Settings. The script writes `INTERAKT_WEBHOOK_SECRET` into `.env` without printing it. `.env` is gitignored.
+
+**Production Interakt env (upsert only — never replace `.env`):**
+
+```sh
+# on workstation (writes .tmp/interakt.env.fragment, secrets not printed)
+npm run export:interakt-env
+
+# scp fragment to VPS, then on VPS in /home/grizzly/grizzly-pizzeria:
+bash scripts/set-interakt-env.sh /path/to/interakt.env.fragment
+rm -f /path/to/interakt.env.fragment
+# restart web ONLY when ready to load env (not automatic)
+```
+
+Compose (`docker-compose.yml` on VPS): `web` service uses `env_file: .env`, mounts `./data:/app/data` (preserves `grizzly.db` + `session.key`), publishes `127.0.0.1:3000`. Caddy already no-stores `/api/interakt-webhook`.
+
+Verification (docs-aligned):
+- Header: `Interakt-Signature: sha256=<hmac-sha256-hex of raw body>`
+- Events handled: `message_api_sent` | `message_api_delivered` | `message_api_read` | `message_api_failed`
+- Inbound `message_received` is acknowledged and ignored (no plan upgrade required)
+- Unsigned / bad signature → `401`; missing secret → `503`
+- Outbound Interakt API: Growth plan **300 req/min**; client retries on HTTP 429
 
 ## // INTEGRATION: points
 

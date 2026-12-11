@@ -28,7 +28,6 @@ function CartPage() {
   const bill = computeBill(s.cart, db.loyalty, step, billOptions(db.settings, coupon, db.menu));
   const duoHint = birthdayDuoHint(s.cart, db.menu);
   const [code, setCode] = useState(s.couponCode ?? "");
-  const short = Math.max(0, db.settings.minimumOrder - subtotal);
   return (
     <ShopLayout>
       <PageHead title="Your box" />
@@ -137,11 +136,6 @@ function CartPage() {
             <div className="my-3 border-t" />
             <Row k="Total" v={inr(bill.total)} bold />
             <p className="mt-2 text-sm text-muted-foreground">Earns {bill.pointsEarned} points</p>
-            {short > 0 && (
-              <p className="mt-2 text-sm font-semibold text-primary">
-                Add {inr(short)} to reach the {inr(db.settings.minimumOrder)} minimum.
-              </p>
-            )}
             <Button asChild size="lg" className="mt-4 w-full">
               <Link to="/checkout">Checkout</Link>
             </Button>

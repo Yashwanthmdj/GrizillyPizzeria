@@ -18,13 +18,19 @@ describe("owner order delete", () => {
     resetSyncBusForTests();
     const repo = await import("./repo");
     await repo.ensureSeed();
+    const { forceTestOutletOpen } = await import("./test-force-outlet-open");
+    await forceTestOutletOpen();
   });
 
   afterEach(async () => {
     const { resetDbClientForTests } = await import("./db");
     resetDbClientForTests();
     delete process.env["GRIZZLY_DATA_DIR"];
-    rmSync(dataDir, { recursive: true, force: true });
+    try {
+      rmSync(dataDir, { recursive: true, force: true });
+    } catch {
+      // Windows may briefly EPERM-lock SQLite files after close; not a test failure.
+    }
   });
 
   async function placedOrder() {

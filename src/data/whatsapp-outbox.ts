@@ -1,6 +1,7 @@
 import { uid } from "@/lib/id";
 import {
   interaktConfig,
+  isProviderMarketingOptOutError,
   mapInteraktWebhookType,
   sendMarketingTemplate,
   sendOrderConfirmation,
@@ -8,6 +9,11 @@ import {
   type InteraktDeliveryStatus,
 } from "./interakt";
 import { exec, parseJson, serialize } from "./db";
+import {
+  shouldApplyDeliveryStatus,
+  sanitizeProviderError,
+  syncRecipientFromOutbox,
+} from "./wa-campaign-reporting";
 
 export type OutboxKind = "order_confirmation" | "order_status" | "marketing" | "otp" | "template";
 export type OutboxStatus = "pending" | "sending" | InteraktDeliveryStatus | "skipped";
@@ -103,6 +109,17 @@ async function mark(
       id,
     ],
   );
+  const keyRs = await exec(`SELECT idempotency_key FROM whatsapp_outbox WHERE id = ?`, [id]);
+  const key = maybeS(keyRs.rows[0] ?? {}, "idempotency_key");
+  if (key?.startsWith("mkt:")) {
+    void syncRecipientFromOutbox({
+      idempotencyKey: key,
+      status: patch.status,
+      providerMessageId: patch.providerMessageId ?? null,
+      failureDetail: patch.lastError ?? null,
+      failureCode: patch.status === "failed" ? "send_failed" : null,
+    }).catch(() => undefined);
+  }
 }
 
 async function dispatchRow(raw: object) {
@@ -116,6 +133,27 @@ async function dispatchRow(raw: object) {
 
   if (status === "sent" || status === "delivered" || status === "read" || status === "skipped") {
     return;
+  }
+
+  // Marketing only: recheck consent + suppression immediately before provider call.
+  // Order confirmations are Utility/transactional and must NOT be blocked by marketing opt-out.
+  if (kind === "marketing") {
+    const { isSuppressed, isMarketingPhoneAllowed } = await import("./wa-marketing");
+    const normalized = phone.replace(/\D/g, "").slice(-10);
+    if (!isMarketingPhoneAllowed(normalized)) {
+      await mark(id, { status: "skipped", lastError: "not_on_marketing_allowlist", attempts });
+      return;
+    }
+    if (await isSuppressed(normalized)) {
+      await mark(id, { status: "skipped", lastError: "suppressed", attempts });
+      return;
+    }
+    const consentRs = await exec("SELECT wa_marketing_consent FROM customers WHERE phone = ?", [normalized]);
+    const consent = Number((consentRs.rows[0] as Record<string, unknown> | undefined)?.["wa_marketing_consent"] ?? 0);
+    if (consent !== 1) {
+      await mark(id, { status: "skipped", lastError: "consent_revoked", attempts });
+      return;
+    }
   }
 
   await mark(id, { status: "sending", attempts });
@@ -137,10 +175,18 @@ async function dispatchRow(raw: object) {
       callbackData,
     });
   } else if (kind === "marketing") {
+    const headerValues = Array.isArray(payload["headerValues"])
+      ? (payload["headerValues"] as string[])
+      : undefined;
+    const languageCode =
+      typeof payload["languageCode"] === "string" ? payload["languageCode"] : "en";
     result = await sendMarketingTemplate({
       phone,
       callbackData,
+      templateName,
+      languageCode,
       ...(bodyValues ? { bodyValues } : {}),
+      ...(headerValues?.length ? { headerValues } : {}),
     });
   } else {
     result = await sendTemplate({
@@ -160,7 +206,15 @@ async function dispatchRow(raw: object) {
     return;
   }
   if (!result.accepted) {
-    await mark(id, { status: "failed", lastError: result.reason ?? "send failed", attempts });
+    // Provider opt-out rejections are terminal for marketing — never retry.
+    const terminal =
+      kind === "marketing" &&
+      (result.terminalOptOut === true || isProviderMarketingOptOutError(result.reason));
+    await mark(id, {
+      status: terminal ? "skipped" : "failed",
+      lastError: terminal ? `provider_opt_out:${result.reason ?? "opted out"}` : result.reason ?? "send failed",
+      attempts,
+    });
     return;
   }
   await mark(id, {
@@ -174,11 +228,18 @@ async function dispatchRow(raw: object) {
 
 /** Process one pending outbox row by idempotency key (safe to call fire-and-forget). */
 export async function processWhatsAppOutbox(idempotencyKey: string) {
-  return serialize(async () => {
-    const raw = await loadByIdempotency(idempotencyKey);
-    if (!raw) return;
-    await dispatchRow(raw);
-  });
+  try {
+    return await serialize(async () => {
+      const raw = await loadByIdempotency(idempotencyKey);
+      if (!raw) return;
+      await dispatchRow(raw);
+    });
+  } catch (err) {
+    // Never reject into void callers (tests/tear-down can close the DB mid-flight).
+    console.error("[whatsapp-outbox] process failed", {
+      reason: err instanceof Error ? err.message : "unknown",
+    });
+  }
 }
 
 export function orderConfirmationKey(orderId: string) {
@@ -222,6 +283,8 @@ export async function recordWebhookEvent(input: {
   eventType: string;
   providerMessageId?: string | null;
   payload: unknown;
+  failureCode?: string | null;
+  failureDetail?: string | null;
 }) {
   const now = Date.now();
   try {
@@ -243,51 +306,129 @@ export async function recordWebhookEvent(input: {
 
   const status = mapInteraktWebhookType(input.eventType);
   if (status && input.providerMessageId) {
-    await exec(
-      `UPDATE whatsapp_outbox
-       SET status = ?, updated_at = ?
-       WHERE provider_message_id = ?`,
-      [status, now, input.providerMessageId],
+    const existing = await exec(
+      `SELECT id, status, idempotency_key, last_error FROM whatsapp_outbox WHERE provider_message_id = ?`,
+      [input.providerMessageId],
     );
+    for (const row of existing.rows) {
+      const current = s(row as object, "status");
+      if (!shouldApplyDeliveryStatus(current, status)) continue;
+      const failDetail =
+        status === "failed"
+          ? sanitizeProviderError(input.failureDetail) || sanitizeProviderError(input.failureCode) || "provider_failed"
+          : null;
+      const failCode = status === "failed" ? sanitizeProviderError(input.failureCode, 40) : null;
+      await exec(
+        `UPDATE whatsapp_outbox
+         SET status = ?,
+             last_error = COALESCE(?, last_error),
+             updated_at = ?
+         WHERE id = ?`,
+        [status, failDetail, now, s(row as object, "id")],
+      );
+      const key = maybeS(row as object, "idempotency_key");
+      if (key?.startsWith("mkt:")) {
+        await syncRecipientFromOutbox({
+          idempotencyKey: key,
+          status,
+          providerMessageId: input.providerMessageId,
+          failureCode: failCode,
+          failureDetail: failDetail,
+        });
+      }
+    }
   }
   return { duplicate: false as const };
 }
 
+/**
+ * Cancel queued promotional (marketing) outbox rows for a phone.
+ * Does not touch order_confirmation / transactional rows.
+ */
+export async function cancelPendingMarketingForPhone(phoneRaw: string) {
+  const phone = phoneRaw.replace(/\D/g, "").slice(-10);
+  const now = Date.now();
+  const rs = await exec(
+    `SELECT id FROM whatsapp_outbox
+     WHERE kind = 'marketing'
+       AND status IN ('pending', 'sending', 'failed')
+       AND (
+         phone = ?
+         OR phone = ?
+         OR replace(replace(phone, '+', ''), ' ', '') LIKE ?
+       )`,
+    [phone, `91${phone}`, `%${phone}`],
+  );
+  let cancelled = 0;
+  for (const row of rs.rows) {
+    const id = String((row as Record<string, unknown>)["id"] ?? "");
+    if (!id) continue;
+    await exec(
+      `UPDATE whatsapp_outbox
+       SET status = 'skipped', last_error = 'customer_opted_out', updated_at = ?
+       WHERE id = ? AND status IN ('pending', 'sending', 'failed')`,
+      [now, id],
+    );
+    cancelled += 1;
+  }
+  await exec(
+    `UPDATE wa_campaign_recipients
+     SET status = 'skipped', last_error = 'customer_opted_out', updated_at = ?
+     WHERE phone = ? AND status IN ('queued', 'pending', 'sending')`,
+    [now, phone],
+  );
+  return { phone, cancelled };
+}
+
 export async function setMarketingConsent(phone: string, consented: boolean, source: string) {
   const now = Date.now();
+  const normalized = phone.replace(/\D/g, "").slice(-10);
+  if (consented) {
+    const { isSuppressed } = await import("./wa-marketing");
+    if (await isSuppressed(normalized)) {
+      throw new Error("This number is on the WhatsApp marketing suppression list.");
+    }
+  }
   await exec(
     `UPDATE customers
      SET wa_marketing_consent = ?, wa_marketing_consent_at = ?, wa_marketing_consent_source = ?
      WHERE phone = ?`,
-    [consented ? 1 : 0, now, source, phone],
+    [consented ? 1 : 0, now, source, normalized || phone],
   );
+  const { enqueueContactSyncSafe } = await import("./interakt-contact-sync");
+  enqueueContactSyncSafe(normalized || phone);
 }
 
 export async function enqueueMarketingIfConsented(input: {
   phone: string;
   bodyValues?: string[];
+  headerValues?: string[];
   campaignKey: string;
+  templateName?: string;
 }) {
   const cfg = interaktConfig();
   if (!cfg.marketingApproved) {
     return { ok: false as const, reason: "Marketing template not approved" };
   }
-  const rs = await exec(
-    "SELECT wa_marketing_consent FROM customers WHERE phone = ?",
-    [input.phone.replace(/\D/g, "")],
-  );
+  const phone = input.phone.replace(/\D/g, "").slice(-10);
+  const { isSuppressed } = await import("./wa-marketing");
+  if (await isSuppressed(phone)) {
+    return { ok: false as const, reason: "Phone is suppressed from WhatsApp marketing" };
+  }
+  const rs = await exec("SELECT wa_marketing_consent FROM customers WHERE phone = ?", [phone]);
   const consent = Number((rs.rows[0] as Record<string, unknown> | undefined)?.["wa_marketing_consent"] ?? 0);
   if (!consent) {
     return { ok: false as const, reason: "Customer has not consented to WhatsApp marketing" };
   }
-  const key = `marketing:${input.campaignKey}:${input.phone}`;
+  const key = `marketing:${input.campaignKey}:${phone}`;
   await enqueueWhatsApp({
     idempotencyKey: key,
     kind: "marketing",
-    phone: input.phone,
-    templateName: cfg.marketingTemplate,
+    phone,
+    templateName: input.templateName || cfg.marketingTemplate,
     payload: {
       bodyValues: input.bodyValues ?? [],
+      ...(input.headerValues?.length ? { headerValues: input.headerValues } : {}),
       callbackData: key,
     },
   });

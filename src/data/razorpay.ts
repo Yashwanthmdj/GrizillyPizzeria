@@ -154,8 +154,48 @@ async function client() {
   return clientPromise;
 }
 
+/** True when this process must never invent synthetic Razorpay orders/payments. */
+export function isProductionPaymentRuntime() {
+  const mode = razorpayMode();
+  const keyId = process.env["RAZORPAY_KEY_ID"]?.trim() ?? "";
+  if (mode === "live" || keyId.startsWith("rzp_live_")) return true;
+  const nodeEnv = process.env["NODE_ENV"]?.trim().toLowerCase();
+  // Explicit local/staging override only — never with live keys/mode (checked above).
+  if (process.env["GRIZZLY_ALLOW_MOCK_RAZORPAY"]?.trim() === "1") return false;
+  return nodeEnv === "production";
+}
+
+/**
+ * Local/e2e only. Fail-closed: even if GRIZZLY_MOCK_RAZORPAY=1 is set on a production
+ * runtime (live mode, live key, or NODE_ENV=production without allow-list), mock is refused.
+ */
+export function mockRazorpayEnabled() {
+  if (process.env["GRIZZLY_MOCK_RAZORPAY"]?.trim() !== "1") return false;
+  if (isProductionPaymentRuntime()) {
+    throw new Error(
+      "GRIZZLY_MOCK_RAZORPAY is forbidden in production. Synthetic payments cannot confirm real orders.",
+    );
+  }
+  return true;
+}
+
+/** Reject mock/synthetic provider ids so they can never settle production tickets. */
+export function assertRealProviderIds(input: { razorpayOrderId?: string | null; razorpayPaymentId?: string | null }) {
+  const orderId = input.razorpayOrderId ?? "";
+  const paymentId = input.razorpayPaymentId ?? "";
+  const mockShape = /^order_mock/i.test(orderId) || /^pay_e2e_/i.test(paymentId) || /^pay_mock/i.test(paymentId);
+  if (!mockShape) return;
+  if (isProductionPaymentRuntime() || process.env["GRIZZLY_MOCK_RAZORPAY"]?.trim() !== "1") {
+    throw new Error("Synthetic payment identifiers are not accepted for live orders.");
+  }
+}
+
 export async function createProviderOrder(input: { amountPaise: number; receipt: string; grizzlyOrderId: string }) {
   if (input.amountPaise < 100) throw new Error("Online payment needs a total of at least Rs 1.");
+  if (mockRazorpayEnabled()) {
+    const id = `order_mock${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    return { id, amountPaise: input.amountPaise, currency: "INR" as const };
+  }
   try {
     const rz = await client();
     const created = await rz.orders.create({
@@ -208,6 +248,9 @@ function readPaymentRecord(value: unknown): RazorpayPaymentEntity | null {
 /** Payments attempted against one Razorpay order, newest first. */
 export async function fetchOrderPayments(razorpayOrderId: string) {
   if (!/^order_[A-Za-z0-9]+$/.test(razorpayOrderId)) throw new Error("Payment does not match this order.");
+  if (mockRazorpayEnabled()) {
+    return [] as RazorpayPaymentEntity[];
+  }
   const cfg = razorpayConfig();
   const auth = Buffer.from(`${cfg.keyId}:${cfg.keySecret}`).toString("base64");
   let response: Response;

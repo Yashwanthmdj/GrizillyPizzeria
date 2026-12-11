@@ -35,24 +35,20 @@ export function optimisticOrderStatus(current: Order, status: OrderStatus, reaso
 }
 
 export function optimisticLineReady(current: Order, lineId: string): Order {
+  if (current.status === "Placed") {
+    throw new Error("Accept the order before marking items ready.");
+  }
+  if (current.status === "Collected" || current.status === "Rejected") {
+    throw new Error(`Can't update lines on a ${current.status.toLowerCase()} order.`);
+  }
   const now = Date.now();
   const lines = current.lines.map((l) =>
     l.lineId === lineId && l.lineStatus !== "collected"
       ? { ...l, lineStatus: "ready" as const, readyAt: now }
       : l,
   );
-  const open = lines.filter((l) => l.lineStatus !== "collected");
-  let status = current.status;
-  let history = current.history;
-  if (current.status === "Placed" || current.status === "Accepted") {
-    status = "Preparing";
-    history = [...history, { status: "Preparing" as const, at: now }];
-  }
-  if (open.length && open.every((l) => l.lineStatus === "ready")) {
-    status = "Ready";
-    history = [...history, { status: "Ready" as const, at: now }];
-  }
-  return { ...current, status, lines, history, pendingSync: true };
+  // Mirror server: line prep does not auto-advance kitchen stages.
+  return { ...current, lines, pendingSync: true };
 }
 
 export function optimisticMenuAvailability(
@@ -70,6 +66,9 @@ export function optimisticMenuAvailability(
 export function preferOrder(a: Order, b: Order): Order {
   if (a.pendingSync && !b.pendingSync) return stripPending(b);
   if (b.pendingSync && !a.pendingSync) return stripPending(a);
+  // Collected / qrUsed must never lose to a stale Ready+QR snapshot (reconnect / multi-tab).
+  const terminal = (o: Order) => o.status === "Collected" || o.qrUsed === true;
+  if (terminal(a) !== terminal(b)) return stripPending(terminal(a) ? a : b);
   const aAt = a.history[a.history.length - 1]?.at ?? a.createdAt;
   const bAt = b.history[b.history.length - 1]?.at ?? b.createdAt;
   if (bAt !== aAt) return bAt > aAt ? stripPending(b) : stripPending(a);

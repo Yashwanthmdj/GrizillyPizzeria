@@ -13,7 +13,9 @@ const Confetti = lazy(() =>
 );
 import { useDB } from "@/services/store";
 import { confirmRazorpayPayment, getCustomerOrder, identifyCustomer, resumeRazorpayCheckout, verifyRazorpayPayment } from "@/services/api";
+import { customerFacingError } from "@/lib/customer-facing-error";
 import { openRazorpayCheckout } from "@/components/shop/razorpay-checkout";
+import { collectionTicketPhase, isCollectionQrVisible } from "@/services/collection-qr";
 import { paymentCaption } from "@/services/payment-status";
 import { inr } from "@/services/pricing";
 import { minutesPerOrder, minutesUntil, trackingDeadline, waitForOrder } from "@/services/wait";
@@ -87,6 +89,12 @@ const MSG: Record<OrderStatus, (o: Order) => string> = {
 async function retryPayment(order: Order, setPaying: (busy: boolean) => void) {
   setPaying(true);
   try {
+    // Uncertain prior outcome: verify server-side before opening Razorpay again.
+    const confirmedFirst = await confirmRazorpayPayment(order.id);
+    if (confirmedFirst.paid) {
+      toast.success(`Order #${confirmedFirst.number} paid!`);
+      return;
+    }
     const session = await resumeRazorpayCheckout(order.id);
     if (session.alreadyPaid) {
       toast.success(`Order #${session.number} is already paid.`);
@@ -123,10 +131,12 @@ async function retryPayment(order: Order, setPaying: (busy: boolean) => void) {
       outcome.result === "failed" && session.keyId.startsWith("rzp_test_")
         ? " Real UPI and cards are declined while Razorpay is in test mode."
         : "";
-    if (outcome.result === "failed") toast.error(`${outcome.message}${testHint}`.trim());
-    if (outcome.result === "dismissed") toast("Payment was not completed.");
+    if (outcome.result === "failed") toast.error(`${customerFacingError(outcome.message)}${testHint}`.trim());
+    if (outcome.result === "dismissed") {
+      toast("Payment was not completed. We checked with the bank first — try again only if no charge was confirmed.");
+    }
   } catch (error) {
-    toast.error((error as Error).message);
+    toast.error(customerFacingError(error));
   } finally {
     setPaying(false);
   }
@@ -219,7 +229,8 @@ function OrderPage() {
       </ShopLayout>
     );
   }
-  const showQr = o.payment === "online" && o.paid && !!o.qrToken;
+  const showQr = isCollectionQrVisible(o);
+  const ticketPhase = collectionTicketPhase(o);
   const qrValue = JSON.stringify({ id: o.id, o: o.outletId, t: o.qrToken });
   const waitLabel = o.status === "Ready" ? "Ready" : minutesLeft <= 0 ? "Any minute" : `${minutesLeft} min`;
   const leftover = o.lines.filter((l) => l.lineStatus !== "collected");
@@ -237,13 +248,15 @@ function OrderPage() {
         sub={
           awaitingPayment
             ? "Payment isn't complete yet. The kitchen starts after Razorpay confirms it."
-            : live
-              ? o.status === "Ready"
-                ? showQr
-                  ? "Ready now — show your QR to collect"
-                  : "Ready now — tell them your order number"
-                : `Order will be ready in ${waitLabel}`
-              : `Status: ${o.status}`
+            : ticketPhase === "collected"
+              ? "Collected — thank you. This order’s QR is no longer valid."
+              : live
+                ? o.status === "Ready"
+                  ? showQr
+                    ? "Ready now — show your QR to collect"
+                    : "Ready now — tell them your order number"
+                  : `Order will be ready in ${waitLabel}`
+                : `Status: ${o.status}`
         }
       />
       <div className="mx-auto max-w-5xl space-y-6 px-4 py-10 sm:px-6 print:max-w-none print:space-y-0 print:px-0 print:py-0">
@@ -289,7 +302,7 @@ function OrderPage() {
         </ul>
         <div className="grid gap-6 md:grid-cols-2 print:block">
           <div className="ticket rounded-3xl bg-secondary p-6 text-center text-cocoa shadow-warm print:hidden">
-            {showQr ? (
+            {ticketPhase === "show_qr" ? (
               <>
                 <p className="text-sm font-bold uppercase tracking-widest text-primary-deep">
                   Show this to collect
@@ -322,7 +335,7 @@ function OrderPage() {
                   </Button>
                 </div>
               </>
-            ) : awaitingPayment ? (
+            ) : ticketPhase === "awaiting_payment" ? (
               <div className="py-8">
                 <p className="font-display text-5xl">#{o.number}</p>
                 <p className="mt-3 text-lg font-semibold">{paymentCaption(o)}</p>
@@ -335,13 +348,28 @@ function OrderPage() {
                   {paying ? "Opening payment…" : `Pay ${inr(o.total)}`}
                 </Button>
               </div>
-            ) : o.payment === "online" ? (
+            ) : ticketPhase === "collected" ? (
+              <div className="py-10">
+                <p className="font-display text-5xl">#{o.number}</p>
+                <p className="mt-3 text-lg font-semibold">Collected — enjoy your order</p>
+                <p className="text-sm">
+                  The collection QR for this order is no longer valid. Start a new order anytime from
+                  the menu.
+                </p>
+              </div>
+            ) : ticketPhase === "awaiting_ready" ? (
               <div className="py-10">
                 <p className="font-display text-5xl">#{o.number}</p>
                 <p className="mt-3 text-lg font-semibold">Your pickup QR is on its way.</p>
                 <p className="text-sm">
                   It appears here when the kitchen marks this order ready.
                 </p>
+              </div>
+            ) : ticketPhase === "rejected" ? (
+              <div className="py-10">
+                <p className="font-display text-5xl">#{o.number}</p>
+                <p className="mt-3 text-lg font-semibold">This order was not accepted.</p>
+                <p className="text-sm">{o.rejectReason || "Please place a new order from the menu."}</p>
               </div>
             ) : (
               <div className="py-10">

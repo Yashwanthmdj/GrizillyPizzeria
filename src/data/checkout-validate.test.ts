@@ -30,6 +30,8 @@ describe("validateCheckout", () => {
     resetDbClientForTests();
     const r = await import("./repo");
     await r.ensureSeed();
+    const { forceTestOutletOpen } = await import("./test-force-outlet-open");
+    await forceTestOutletOpen();
     const { exec } = await import("./db");
     const menu = await exec("SELECT id, data FROM menu_items LIMIT 1");
     const row = menu.rows[0]!;

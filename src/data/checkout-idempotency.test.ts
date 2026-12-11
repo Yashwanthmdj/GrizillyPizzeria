@@ -19,6 +19,8 @@ describe("checkout idempotency", () => {
     resetSyncBusForTests();
     const repo = await import("./repo");
     await repo.ensureSeed();
+    const { forceTestOutletOpen } = await import("./test-force-outlet-open");
+    await forceTestOutletOpen();
   });
 
   afterEach(async () => {

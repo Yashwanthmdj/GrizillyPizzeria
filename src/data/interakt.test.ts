@@ -1,13 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildAuthenticationOtpRequest,
+  buildOrderConfirmationBodyValues,
   describeInteraktPayload,
+  formatOrderAmountRupees,
   interaktWebhookSignature,
+  isOrderConfirmationPhoneAllowed,
+  isProviderMarketingOptOutError,
+  mapInteraktWebhookType,
   normalizeInteraktPhone,
   sendAuthenticationOtp,
   sendOrderConfirmation,
   verifyInteraktWebhookSignature,
 } from "./interakt";
+import { orderConfirmationKey } from "./whatsapp-outbox";
 import { generateOtp, hashOtp } from "./passwords";
 import { handleInteraktWebhook } from "./interakt-webhook";
 
@@ -20,6 +26,7 @@ beforeEach(() => {
   process.env["INTERAKT_DEFAULT_COUNTRY_CODE"] = "+91";
   process.env["INTERAKT_ORDER_CONFIRMATION_APPROVED"] = "false";
   process.env["INTERAKT_MARKETING_APPROVED"] = "false";
+  process.env["INTERAKT_ORDER_CONFIRMATION_ALLOWLIST"] = "";
   process.env["INTERAKT_WEBHOOK_SECRET"] = "examplekey";
   process.env["GRIZZLY_SESSION_PASSWORD"] = "x".repeat(32);
 });
@@ -27,6 +34,15 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.fetch = originalFetch;
   vi.restoreAllMocks();
+});
+
+describe("isProviderMarketingOptOutError", () => {
+  it("detects Interakt/Meta opt-out rejection phrasing", () => {
+    expect(isProviderMarketingOptOutError("User has opted out")).toBe(true);
+    expect(isProviderMarketingOptOutError("Contact is not opted in for marketing")).toBe(true);
+    expect(isProviderMarketingOptOutError("whatsapp_opted_in is false")).toBe(true);
+    expect(isProviderMarketingOptOutError("Rate limit exceeded")).toBe(false);
+  });
 });
 
 describe("normalizeInteraktPhone", () => {
@@ -127,6 +143,79 @@ describe("sendAuthenticationOtp", () => {
   });
 });
 
+describe("grizzly_order_confirmation body values", () => {
+  it("maps name, order number without #, amount without ₹", () => {
+    expect(
+      buildOrderConfirmationBodyValues({
+        customerName: "Asha",
+        orderNumber: 108,
+        orderTotal: 228,
+      }),
+    ).toEqual(["Asha", "108", "228"]);
+  });
+
+  it("preserves paise via integer-paise rounding", () => {
+    expect(formatOrderAmountRupees(228.5)).toBe("228.50");
+    expect(formatOrderAmountRupees("₹1,259.75")).toBe("1259.75");
+    expect(formatOrderAmountRupees(340.4)).toBe("340.40");
+    expect(formatOrderAmountRupees(228)).toBe("228");
+  });
+
+  it("strips duplicate # and ₹ / Rs prefixes from inputs", () => {
+    expect(
+      buildOrderConfirmationBodyValues({
+        customerName: "  Bo  ",
+        orderNumber: "#112",
+        orderTotal: "₹1,259",
+      }),
+    ).toEqual(["Bo", "112", "1259"]);
+    expect(
+      buildOrderConfirmationBodyValues({
+        customerName: "",
+        orderNumber: "##99",
+        orderTotal: "Rs 340.40",
+      }),
+    ).toEqual(["Guest", "99", "340.40"]);
+  });
+});
+
+describe("order confirmation allowlist", () => {
+  it("blocks non-allowlisted phones and allows only the listed mobile", async () => {
+    process.env["INTERAKT_ORDER_CONFIRMATION_APPROVED"] = "true";
+    process.env["INTERAKT_ORDER_CONFIRMATION_ALLOWLIST"] = "8269519060";
+    expect(isOrderConfirmationPhoneAllowed("8269519060")).toBe(true);
+    expect(isOrderConfirmationPhoneAllowed("918269519060")).toBe(true);
+    expect(isOrderConfirmationPhoneAllowed("9876543210")).toBe(false);
+
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ result: true, id: "allow-1" }), { status: 200 }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const blocked = await sendOrderConfirmation({
+      phone: "9876543210",
+      customerName: "Other",
+      orderNumber: 1,
+      orderTotal: 100,
+    });
+    expect(blocked.skipped).toBe(true);
+    expect(blocked.reason).toMatch(/allowlist/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const sent = await sendOrderConfirmation({
+      phone: "8269519060",
+      customerName: "Owner",
+      orderNumber: 2,
+      orderTotal: 100.5,
+    });
+    expect(sent.accepted).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const call = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const body = JSON.parse(String(call[1].body));
+    expect(body.template.bodyValues).toEqual(["Owner", "2", "100.50"]);
+  });
+});
+
 describe("order confirmation gate", () => {
   it("skips unapproved confirmation templates", async () => {
     const fetchMock = vi.fn();
@@ -141,8 +230,10 @@ describe("order confirmation gate", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("sends when approved", async () => {
+  it("sends approved template with exact body mapping and no header/buttons", async () => {
     process.env["INTERAKT_ORDER_CONFIRMATION_APPROVED"] = "true";
+    process.env["INTERAKT_ORDER_CONFIRMATION_TEMPLATE"] = "grizzly_order_confirmation";
+    process.env["INTERAKT_ORDER_CONFIRMATION_LANG"] = "en";
     const fetchMock = vi.fn(async () =>
       new Response(JSON.stringify({ result: true, id: "ord-1" }), { status: 200 }),
     );
@@ -150,23 +241,50 @@ describe("order confirmation gate", () => {
     const result = await sendOrderConfirmation({
       phone: "9876543210",
       customerName: "Asha",
-      orderNumber: 108,
-      orderTotal: 228,
+      orderNumber: "#108",
+      orderTotal: "₹228",
     });
     expect(result.accepted).toBe(true);
     const call = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     const body = JSON.parse(String(call[1].body));
+    expect(body.template.name).toBe("grizzly_order_confirmation");
+    expect(body.template.languageCode).toBe("en");
     expect(body.template.bodyValues).toEqual(["Asha", "108", "228"]);
+    expect(body.template.headerValues).toBeUndefined();
+    expect(body.template.buttonValues).toBeUndefined();
+    expect(body.callbackData).toBeUndefined();
+  });
+
+  it("uses one idempotency key per order id", () => {
+    expect(orderConfirmationKey("ord_abc")).toBe("order_confirm:ord_abc");
+    expect(orderConfirmationKey("ord_abc")).toBe(orderConfirmationKey("ord_abc"));
   });
 });
 
 describe("webhook signature", () => {
-  it("verifies Interakt-Signature examples", () => {
+  it("matches Interakt official docs sample (examplekey + {\"foo\":1,\"bar\":2})", () => {
+    // https://www.interakt.shop/resource-center/interakts-webhooks-for-customer-messages-sent-template-status/
     const payload = '{"foo":1,"bar":2}';
+    const official =
+      "sha256=b84783d10ede5bd6ed771e8b16fbe5a7093340159d6e49ec4248350b6ec2c7b4";
     const sig = interaktWebhookSignature("examplekey", payload);
-    expect(sig.startsWith("sha256=")).toBe(true);
-    expect(verifyInteraktWebhookSignature("examplekey", payload, sig)).toBe(true);
+    expect(sig).toBe(official);
+    expect(verifyInteraktWebhookSignature("examplekey", payload, official)).toBe(true);
     expect(verifyInteraktWebhookSignature("examplekey", payload, "sha256=deadbeef")).toBe(false);
+    expect(verifyInteraktWebhookSignature("examplekey", payload, null)).toBe(false);
+  });
+});
+
+describe("delivery status event mapping", () => {
+  it("maps API sent/delivered/read/failed", () => {
+    expect(mapInteraktWebhookType("message_api_sent")).toBe("sent");
+    expect(mapInteraktWebhookType("message_api_delivered")).toBe("delivered");
+    expect(mapInteraktWebhookType("message_api_read")).toBe("read");
+    expect(mapInteraktWebhookType("message_api_failed")).toBe("failed");
+  });
+
+  it("ignores inbound customer messages (plan without inbound webhooks)", () => {
+    expect(mapInteraktWebhookType("message_received")).toBeNull();
   });
 });
 
@@ -181,6 +299,67 @@ describe("webhook handler", () => {
     expect(res.status).toBe(401);
   });
 
+  it("rejects unsigned requests when secret is missing", async () => {
+    process.env["INTERAKT_WEBHOOK_SECRET"] = "";
+    const req = new Request("http://localhost/api/interakt-webhook", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "message_api_sent", data: { message: { id: "m1" } } }),
+    });
+    const res = await handleInteraktWebhook(req);
+    expect(res.status).toBe(503);
+  });
+
+  it("rejects unsigned requests when secret is configured", async () => {
+    const req = new Request("http://localhost/api/interakt-webhook", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "message_api_sent", data: { message: { id: "m1" } } }),
+    });
+    const res = await handleInteraktWebhook(req);
+    expect(res.status).toBe(401);
+  });
+
+  it.each([
+    "message_api_sent",
+    "message_api_delivered",
+    "message_api_read",
+    "message_api_failed",
+  ] as const)("accepts valid signature for %s", async (eventType) => {
+    const payload = JSON.stringify({
+      version: "1.0",
+      type: eventType,
+      data: { message: { id: `msg-${eventType}` } },
+    });
+    const sig = interaktWebhookSignature("examplekey", payload);
+    const req = new Request("http://localhost/api/interakt-webhook", {
+      method: "POST",
+      headers: { "Interakt-Signature": sig, "Content-Type": "application/json" },
+      body: payload,
+    });
+    const res = await handleInteraktWebhook(req);
+    expect([200, 500]).toContain(res.status);
+    if (res.status === 200) {
+      const json = (await res.json()) as { ok: boolean };
+      expect(json.ok).toBe(true);
+    }
+  });
+
+  it("ignores inbound message_received without error", async () => {
+    const payload = JSON.stringify({ type: "message_received", data: {} });
+    const sig = interaktWebhookSignature("examplekey", payload);
+    const req = new Request("http://localhost/api/interakt-webhook", {
+      method: "POST",
+      headers: { "Interakt-Signature": sig, "Content-Type": "application/json" },
+      body: payload,
+    });
+    const res = await handleInteraktWebhook(req);
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { ok: boolean; ignored?: boolean };
+    expect(json.ok).toBe(true);
+    expect(json.ignored).toBe(true);
+  });
+
   it("accepts valid signatures and dedupes", async () => {
     const payload = JSON.stringify({
       type: "message_api_delivered",
@@ -188,8 +367,6 @@ describe("webhook handler", () => {
     });
     const sig = interaktWebhookSignature("examplekey", payload);
 
-    // Avoid depending on a live SQLite file in unit tests: spy record path via dynamic import mock is heavy.
-    // Here we only assert signature acceptance reaches JSON handling; DB insert may create local data dir.
     const req = new Request("http://localhost/api/interakt-webhook", {
       method: "POST",
       headers: { "Interakt-Signature": sig, "Content-Type": "application/json" },

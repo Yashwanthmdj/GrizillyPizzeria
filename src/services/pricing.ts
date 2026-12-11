@@ -240,3 +240,14 @@ export function tierFor(lifetime: number, rule: LoyaltyRule) {
 }
 
 export const inr = (n: number) => `Rs ${Math.round(n).toLocaleString("en-IN")}`;
+
+/**
+ * Marketing cost display. Internal math stays millirupee-precise; UI uses ₹ and
+ * trims trailing zeros (₹14.37, ₹0.958).
+ */
+export const formatMarketingCostInr = (n: number) => {
+  if (!Number.isFinite(n)) return "₹0";
+  const rounded = Math.round(n * 1000) / 1000;
+  const fixed = rounded.toFixed(3).replace(/\.?0+$/, "");
+  return `₹${fixed}`;
+};

@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { orderConfirmationKey } from "./whatsapp-outbox";
 import {
   assertKeyMode,
+  assertRealProviderIds,
   captureDecision,
+  isProductionPaymentRuntime,
+  mockRazorpayEnabled,
   paymentSettlePlan,
   rupeesToPaise,
   signCheckout,
@@ -141,5 +144,56 @@ describe("razorpay amounts and signatures", () => {
     expect(() => assertKeyMode("rzp_live_example", "test")).toThrow(/test mode/i);
     expect(() => assertKeyMode("rzp_test_example", "test")).not.toThrow();
     expect(() => assertKeyMode("rzp_test_example", "live")).toThrow(/test key/i);
+  });
+});
+
+describe("mock Razorpay fail-closed production isolation", () => {
+  const prev = { ...process.env };
+
+  afterEach(() => {
+    for (const key of Object.keys(process.env)) {
+      if (!(key in prev)) delete process.env[key];
+    }
+    Object.assign(process.env, prev);
+  });
+
+  it("refuses mock mode when NODE_ENV=production even if GRIZZLY_MOCK_RAZORPAY=1", () => {
+    process.env["NODE_ENV"] = "production";
+    process.env["GRIZZLY_MOCK_RAZORPAY"] = "1";
+    delete process.env["GRIZZLY_ALLOW_MOCK_RAZORPAY"];
+    process.env["RAZORPAY_MODE"] = "test";
+    process.env["RAZORPAY_KEY_ID"] = "rzp_test_isolation";
+    expect(isProductionPaymentRuntime()).toBe(true);
+    expect(() => mockRazorpayEnabled()).toThrow(/forbidden in production/i);
+  });
+
+  it("refuses mock mode when RAZORPAY_MODE=live", () => {
+    process.env["NODE_ENV"] = "development";
+    process.env["GRIZZLY_MOCK_RAZORPAY"] = "1";
+    process.env["GRIZZLY_ALLOW_MOCK_RAZORPAY"] = "1";
+    process.env["RAZORPAY_MODE"] = "live";
+    process.env["RAZORPAY_KEY_ID"] = "rzp_live_isolation";
+    expect(isProductionPaymentRuntime()).toBe(true);
+    expect(() => mockRazorpayEnabled()).toThrow(/forbidden in production/i);
+  });
+
+  it("allows mock only outside production payment runtime", () => {
+    process.env["NODE_ENV"] = "test";
+    process.env["GRIZZLY_MOCK_RAZORPAY"] = "1";
+    process.env["GRIZZLY_ALLOW_MOCK_RAZORPAY"] = "1";
+    process.env["RAZORPAY_MODE"] = "test";
+    process.env["RAZORPAY_KEY_ID"] = "rzp_test_isolation";
+    expect(isProductionPaymentRuntime()).toBe(false);
+    expect(mockRazorpayEnabled()).toBe(true);
+  });
+
+  it("rejects synthetic provider ids outside an explicit mock session", () => {
+    process.env["NODE_ENV"] = "production";
+    delete process.env["GRIZZLY_MOCK_RAZORPAY"];
+    process.env["RAZORPAY_MODE"] = "live";
+    process.env["RAZORPAY_KEY_ID"] = "rzp_live_isolation";
+    expect(() =>
+      assertRealProviderIds({ razorpayOrderId: "order_mockabc", razorpayPaymentId: "pay_e2e_1" }),
+    ).toThrow(/Synthetic payment/i);
   });
 });

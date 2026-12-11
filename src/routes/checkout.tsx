@@ -19,6 +19,7 @@ import {
   verifyRazorpayPayment,
 } from "@/services/api";
 import { phoneIssue } from "@/lib/customer-auth";
+import { customerFacingError } from "@/lib/customer-facing-error";
 import { openRazorpayCheckout } from "@/components/shop/razorpay-checkout";
 import { billOptions, cartSubtotal, computeBill, inr, validateCoupon } from "@/services/pricing";
 import { canOrder } from "@/services/outlet-status";
@@ -43,6 +44,7 @@ function Checkout() {
   const [step, setStep] = useState(0);
   const [name, setName] = useState(me?.name ?? s.customerName ?? "");
   const [phone, setPhone] = useState(s.phone ?? "");
+  const [waMarketingConsent, setWaMarketingConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState("");
   const [payPhase, setPayPhase] = useState<"idle" | "processing" | "failed" | "cancelled">("idle");
@@ -56,7 +58,6 @@ function Checkout() {
   const coupon = found && couponCheck?.ok ? found : null;
   const bill = computeBill(s.cart, db.loyalty, reward, billOptions(db.settings, coupon, db.menu));
   const [couponCode, setCouponCode] = useState(s.couponCode ?? "");
-  const short = Math.max(0, db.settings.minimumOrder - subtotal);
 
   // One den → pick it automatically so checkout stays short.
   useEffect(() => {
@@ -83,13 +84,14 @@ function Checkout() {
     if (trimmed.length < 2) throw new Error("Enter your name.");
     const issue = phoneIssue(phone);
     if (issue) throw new Error(issue);
+    const consent = waMarketingConsent ? { waMarketingConsent: true as const } : {};
     if (s.phone === phone.replace(/\D/g, "").slice(-10) && s.customerName) {
-      if (s.customerName !== trimmed) {
-        await identifyCustomer({ name: trimmed, phone });
+      if (s.customerName !== trimmed || waMarketingConsent) {
+        await identifyCustomer({ name: trimmed, phone, ...consent });
       }
       return;
     }
-    await identifyCustomer({ name: trimmed, phone });
+    await identifyCustomer({ name: trimmed, phone, ...consent });
   }
 
   async function payOnline() {
@@ -105,6 +107,7 @@ function Checkout() {
         notes: notes || undefined,
       });
       if (session.alreadyPaid) {
+        // Only recent same-attempt captures reach here — never historical Collected tickets.
         setPayPhase("idle");
         toast.success(`Order #${session.number} is already paid.`);
         nav({ to: "/order/$id", params: { id: session.orderId } });
@@ -143,6 +146,7 @@ function Checkout() {
         setPayPhase("idle");
         return;
       }
+      // Uncertain outcome after dismiss/fail: verify before telling the customer to pay again.
       const confirmed = await confirmRazorpayPayment(session.orderId);
       if (confirmed.paid) {
         setPayPhase("idle");
@@ -154,10 +158,14 @@ function Checkout() {
         outcome.result === "failed" && session.keyId.startsWith("rzp_test_")
           ? " Real UPI and cards are declined while Razorpay is in test mode."
           : "";
-      setPayError(`${outcome.message}${testHint}`.trim());
+      const base =
+        outcome.result === "dismissed"
+          ? "Payment was not completed. Your cart is still saved. We checked the bank — no charge was confirmed, so you can try again safely."
+          : customerFacingError(outcome.message);
+      setPayError(`${base}${testHint}`.trim());
       setPayPhase(outcome.result === "failed" ? "failed" : "cancelled");
     } catch (e) {
-      setPayError((e as Error).message);
+      setPayError(customerFacingError(e));
       setPayPhase("failed");
     } finally {
       paying.current = false;
@@ -286,6 +294,17 @@ function Checkout() {
                         className={cn(inputCls, "h-auto py-2")}
                       />
                     </Field>
+                    <label className="flex items-start gap-2 text-xs text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        checked={waMarketingConsent}
+                        onChange={(e) => setWaMarketingConsent(e.target.checked)}
+                      />
+                      <span>
+                        Optional WhatsApp offers from Grizzly. Unchecked by default — order updates are separate.
+                      </span>
+                    </label>
                     <section className="rounded-2xl bg-muted p-4">
                       <p className="font-semibold">
                         Use your points ·{" "}
@@ -318,7 +337,7 @@ function Checkout() {
                       <Button
                         size="lg"
                         className="flex-1"
-                        disabled={!detailsReady || busy || short > 0}
+                        disabled={!detailsReady || busy || bill.total <= 0}
                         onClick={() => void payOnline()}
                       >
                         {busy && <Loader2 className="animate-spin" />} Pay {inr(bill.total)}
@@ -390,11 +409,6 @@ function Checkout() {
               <p className="mt-1 text-xs text-muted-foreground">
                 You'll earn {bill.pointsEarned} points on pickup.
               </p>
-              {short > 0 && (
-                <p className="mt-2 text-sm font-semibold text-primary">
-                  Add {inr(short)} to reach the minimum.
-                </p>
-              )}
             </div>
           </aside>
         </div>

@@ -16,6 +16,7 @@ export const Route = createFileRoute("/admin")({
         { to: "/admin/coupons", label: "Coupons" },
         { to: "/admin/outlets", label: "Outlets" },
         { to: "/admin/loyalty", label: "Loyalty" },
+        { to: "/admin/whatsapp", label: "WhatsApp" },
         { to: "/admin/settings", label: "Settings" },
         { to: "/admin/audit", label: "Audit" },
         { to: "/kitchen", label: "Kitchen" },

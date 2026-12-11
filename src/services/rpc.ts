@@ -180,6 +180,7 @@ export const registerCustomerFn = createServerFn({ method: "POST" })
       email: z.string().min(3).max(120),
       phone: z.string().min(10).max(15),
       password: z.string().min(1).max(64),
+      waMarketingConsent: z.boolean().optional(),
     }),
   )
   .handler(async ({ data }) => {
@@ -189,7 +190,13 @@ export const registerCustomerFn = createServerFn({ method: "POST" })
 
 /** Name + phone only — used for checkout and the simple sign-in page. */
 export const identifyCustomerFn = createServerFn({ method: "POST" })
-  .validator(z.object({ name: z.string().min(2).max(80), phone: z.string().min(10).max(15) }))
+  .validator(
+    z.object({
+      name: z.string().min(2).max(80),
+      phone: z.string().min(10).max(15),
+      waMarketingConsent: z.boolean().optional(),
+    }),
+  )
   .handler(async ({ data }) => {
     const { identifyCustomer } = await import("@/data/repo");
     return startCustomerSession(await identifyCustomer(data));
@@ -253,6 +260,137 @@ export const sendMarketingCampaignFn = createServerFn({ method: "POST" })
     });
   });
 
+const audienceSchema = z.enum([
+  "all_eligible",
+  "repeat",
+  "new",
+  "inactive",
+  "high_value",
+  "selected",
+]);
+
+const campaignDraftSchema = z.object({
+  kind: z.enum(["marketing", "campaign"]),
+  title: z.string().min(1).max(120),
+  promotionalOffer: z.string().max(1024).optional(),
+  campaignName: z.string().max(1024).optional(),
+  exclusiveOffer: z.string().max(1024).optional(),
+  offerExpiryDate: z.string().max(1024).optional(),
+  audience: audienceSchema,
+  selectedPhones: z.array(z.string()).max(500).optional(),
+  highValueMinInr: z.number().min(100).max(100000).optional(),
+  inactiveDays: z.number().int().min(7).max(365).optional(),
+});
+
+export const getWhatsAppMarketingDashboardFn = createServerFn({ method: "GET" }).handler(async () => {
+  const auth = await staffActor();
+  if (!auth || auth.role !== "owner") throw new Error("Owner access only.");
+  const { getMarketingDashboard } = await import("@/data/wa-marketing");
+  return getMarketingDashboard();
+});
+
+export const previewWhatsAppAudienceFn = createServerFn({ method: "POST" })
+  .validator(
+    z.object({
+      audience: audienceSchema,
+      selectedPhones: z.array(z.string()).max(500).optional(),
+      highValueMinInr: z.number().min(100).max(100000).optional(),
+      inactiveDays: z.number().int().min(7).max(365).optional(),
+    }),
+  )
+  .handler(async ({ data }) => {
+    const auth = await staffActor();
+    if (!auth || auth.role !== "owner") throw new Error("Owner access only.");
+    const { resolveAudience, estimateCampaignCost } = await import("@/data/wa-marketing");
+    const recipients = await resolveAudience(data);
+    return { count: recipients.length, cost: estimateCampaignCost(recipients.length), sample: recipients.slice(0, 8) };
+  });
+
+export const createWhatsAppCampaignDraftFn = createServerFn({ method: "POST" })
+  .validator(campaignDraftSchema)
+  .handler(async ({ data }) => {
+    const auth = await staffActor();
+    if (!auth || auth.role !== "owner") throw new Error("Owner access only.");
+    const { createCampaignDraft } = await import("@/data/wa-marketing");
+    return createCampaignDraft(auth.staffName || auth.username || "owner", data);
+  });
+
+export const dispatchWhatsAppCampaignFn = createServerFn({ method: "POST" })
+  .validator(z.object({ campaignId: z.string().min(3), confirmToken: z.string().min(3) }))
+  .handler(async ({ data }) => {
+    const auth = await staffActor();
+    if (!auth || auth.role !== "owner") throw new Error("Owner access only.");
+    const { dispatchCampaign } = await import("@/data/wa-marketing");
+    return dispatchCampaign(auth.staffName || auth.username || "owner", data.campaignId, data.confirmToken);
+  });
+
+export const testWhatsAppMarketingFn = createServerFn({ method: "POST" })
+  .validator(
+    z.object({
+      phone: z.string().min(10).max(15),
+      kind: z.enum(["marketing", "campaign"]),
+      promotionalOffer: z.string().max(1024).optional(),
+      campaignName: z.string().max(1024).optional(),
+      exclusiveOffer: z.string().max(1024).optional(),
+      offerExpiryDate: z.string().max(1024).optional(),
+    }),
+  )
+  .handler(async ({ data }) => {
+    const auth = await staffActor();
+    if (!auth || auth.role !== "owner") throw new Error("Owner access only.");
+    const { enqueueMarketingTest } = await import("@/data/wa-marketing");
+    return enqueueMarketingTest(data);
+  });
+
+export const reconcileWhatsAppOptOutsFn = createServerFn({ method: "POST" })
+  .validator(z.object({ note: z.string().min(8).max(500) }))
+  .handler(async ({ data }) => {
+    const auth = await staffActor();
+    if (!auth || auth.role !== "owner") throw new Error("Owner access only.");
+    const { recordOptOutReconciliation } = await import("@/data/wa-marketing");
+    return recordOptOutReconciliation(auth.staffName || auth.username || "owner", data.note);
+  });
+
+export const addWhatsAppSuppressionFn = createServerFn({ method: "POST" })
+  .validator(z.object({ phone: z.string().min(10).max(15), reason: z.string().min(2).max(200) }))
+  .handler(async ({ data }) => {
+    const auth = await staffActor();
+    if (!auth || auth.role !== "owner") throw new Error("Owner access only.");
+    const { addSuppression } = await import("@/data/wa-marketing");
+    return addSuppression(data.phone, data.reason, "owner_manual");
+  });
+
+export const optOutWhatsAppCustomerFn = createServerFn({ method: "POST" })
+  .validator(z.object({ phone: z.string().min(10).max(15), reason: z.string().min(2).max(200).optional() }))
+  .handler(async ({ data }) => {
+    const auth = await staffActor();
+    if (!auth || auth.role !== "owner") throw new Error("Owner access only.");
+    const { optOutCustomer } = await import("@/data/wa-marketing");
+    return optOutCustomer({
+      phone: data.phone,
+      ...(data.reason ? { reason: data.reason } : {}),
+      actor: auth.staffName || auth.username || "owner",
+    });
+  });
+
+export const retryWhatsAppOptOutInteraktSyncFn = createServerFn({ method: "POST" })
+  .validator(z.object({ phone: z.string().min(10).max(15) }))
+  .handler(async ({ data }) => {
+    const auth = await staffActor();
+    if (!auth || auth.role !== "owner") throw new Error("Owner access only.");
+    const { retryOptOutInteraktSync } = await import("@/data/wa-marketing");
+    return retryOptOutInteraktSync(data.phone);
+  });
+
+export const removeWhatsAppSuppressionFn = createServerFn({ method: "POST" })
+  .validator(z.object({ phone: z.string().min(10).max(15) }))
+  .handler(async ({ data }) => {
+    const auth = await staffActor();
+    if (!auth || auth.role !== "owner") throw new Error("Owner access only.");
+    const { removeSuppression } = await import("@/data/wa-marketing");
+    return removeSuppression(data.phone);
+  });
+
 export const customerLogoutFn = createServerFn({ method: "POST" }).handler(async () => {
   const { customerAuth } = await import("@/data/session");
   const session = await customerAuth();
@@ -291,6 +429,7 @@ const cartLineSchema = z.object({
   etaAt: z.number().optional(),
 });
 
+/** Retired: online confirmation must go through Razorpay checkout + verified capture. */
 export const placeOrderFn = createServerFn({ method: "POST" })
   .validator(
     z.object({
@@ -305,15 +444,10 @@ export const placeOrderFn = createServerFn({ method: "POST" })
       checkoutKey: z.string().min(8).max(80).optional(),
     }),
   )
-  .handler(async ({ data }) => {
-    const { placeOrder } = await import("@/data/repo");
-    const { notes, scheduledFor, checkoutKey, ...rest } = data;
-    return placeOrder(await customerActor(), {
-      ...rest,
-      ...(notes ? { notes } : {}),
-      ...(scheduledFor ? { scheduledFor } : {}),
-      ...(checkoutKey ? { checkoutKey } : {}),
-    });
+  .handler(async () => {
+    throw new Error(
+      "Direct placeOrder is disabled. Use Pay Online checkout so Razorpay can verify payment.",
+    );
   });
 
 export const validateCheckoutFn = createServerFn({ method: "POST" })
